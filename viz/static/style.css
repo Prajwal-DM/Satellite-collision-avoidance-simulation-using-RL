@@ -190,22 +190,23 @@ select {
 
 #maneuver-banner {
   display: none;
-  background: rgba(239, 68, 68, 0.2);
-  border: 1px solid var(--accent-red);
-  color: var(--accent-red);
+  background: rgba(6, 182, 212, 0.25);
+  border: 1px solid var(--accent-cyan);
+  color: #38bdf8;
   padding: 8px 12px;
   border-radius: 6px;
   font-weight: 700;
   font-size: 13px;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.2px;
   text-align: center;
   margin-bottom: 12px;
-  animation: pulse 1s infinite alternate;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.4);
+  animation: pulseAccel 1s infinite alternate;
 }
 
-@keyframes pulse {
-  0% { opacity: 0.6; box-shadow: 0 0 10px rgba(239, 68, 68, 0.3); }
-  100% { opacity: 1.0; box-shadow: 0 0 20px rgba(239, 68, 68, 0.8); }
+@keyframes pulseAccel {
+  0% { opacity: 0.75; box-shadow: 0 0 10px rgba(56, 189, 248, 0.3); }
+  100% { opacity: 1.0; box-shadow: 0 0 25px rgba(56, 189, 248, 0.85); }
 }
 
 .gauge-container {

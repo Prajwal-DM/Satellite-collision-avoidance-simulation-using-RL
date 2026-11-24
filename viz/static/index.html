@@ -66,6 +66,14 @@
         </select>
       </div>
 
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="telem-label">ACCEL ARROW:</span>
+        <select id="select-arrow-mode" title="Control visibility of the 3D acceleration vector arrow">
+          <option value="auto" selected>Active & Fade</option>
+          <option value="persistent">Always Visible</option>
+        </select>
+      </div>
+
       <button class="btn" id="btn-new-scenario">🔄 NEW ENCOUNTER</button>
     </div>
   </div>
@@ -111,8 +119,20 @@
     <div id="maneuver-banner">⚡ ACTIVE THRUSTER BURN ⚡</div>
     
     <div class="panel-header">
-      <span>PROPULSION & DELTA-V</span>
+      <span>PROPULSION & ACCELERATION</span>
       <span id="telem-status" style="color: var(--accent-green);">ARMED</span>
+    </div>
+
+    <!-- Live Acceleration & Thrust Vector Telemetry -->
+    <div class="telemetry-grid" style="margin-top: 6px; margin-bottom: 8px;">
+      <div class="telemetry-item">
+        <span class="telem-label">ACCELERATION</span>
+        <span class="telem-val" id="telem-accel" style="color: var(--accent-cyan); font-weight: 700;">0.000 m/s²</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">ACCEL VECTOR</span>
+        <span class="telem-val" id="telem-accel-dir" style="color: var(--accent-cyan); font-weight: 600;">COASTING</span>
+      </div>
     </div>
 
     <div class="gauge-container">

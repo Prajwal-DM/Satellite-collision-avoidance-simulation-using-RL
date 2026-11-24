@@ -11,7 +11,7 @@ from dataclasses import dataclass, asdict
 from typing import Dict, Any, List, Optional
 import numpy as np
 
-from physics.frames import eci_to_lvlh, lvlh_to_eci, b_plane_basis
+from physics.frames import eci_to_lvlh, lvlh_to_eci, lvlh_to_eci_dcm, b_plane_basis
 from sensing.covariance import BPlaneEncounterGeometry
 
 
@@ -88,7 +88,10 @@ class TelemetryLogger:
         thrust_dir_eci = [0.0, 0.0, 0.0]
         if is_firing and dv_magnitude_mps > 1e-4:
             dv_dir_lvlh = action_executed_lvlh / dv_magnitude_mps
-            _, dv_dir_eci = lvlh_to_eci(r_sat_eci, v_sat_eci, np.zeros(3), dv_dir_lvlh)
+            dv_dir_eci = lvlh_to_eci_dcm(r_sat_eci, v_sat_eci) @ dv_dir_lvlh
+            norm_eci = np.linalg.norm(dv_dir_eci)
+            if norm_eci > 1e-6:
+                dv_dir_eci = dv_dir_eci / norm_eci
             thrust_dir_eci = [float(x) for x in dv_dir_eci]
 
             # Determine dominant burn axis

@@ -9,6 +9,8 @@
 // Global State
 let scene, camera, renderer, controls;
 let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowMesh;
+let accelArrowGroup;
+let lastBurnInfo = null;
 let satPastLine, satPredLine, astPastLine, astPredLine, tcaMarker;
 let maneuverMarkerGroup;
 let telemetryFrames = [];
@@ -23,6 +25,189 @@ let summaryShown = false;
 
 // Scale factors: 1 unit = 100 km for celestial scene, 1 unit = 1 m for close encounter
 const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
+
+/**
+ * Creates an interactive 2D text billboard sprite rendered to HTML5 canvas.
+ */
+function createTextSprite(text, options = {}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  function render(str) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Rounded rectangular translucent badge
+    ctx.fillStyle = options.bgColor || 'rgba(5, 15, 35, 0.88)';
+    ctx.strokeStyle = options.borderColor || '#00f0ff';
+    ctx.lineWidth = 4;
+
+    const r = 18;
+    const x = 6, y = 6, w = canvas.width - 12, h = canvas.height - 12;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // High-visibility glowing label
+    ctx.shadowColor = options.shadowColor || '#00f0ff';
+    ctx.shadowBlur = 10;
+    ctx.font = 'bold 32px "Segoe UI", Roboto, monospace, sans-serif';
+    ctx.fillStyle = options.color || '#38bdf8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, canvas.width / 2, canvas.height / 2);
+    ctx.shadowBlur = 0;
+  }
+
+  render(text);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+
+  sprite.updateCanvasText = function(newText) {
+    render(newText);
+    texture.needsUpdate = true;
+  };
+
+  return sprite;
+}
+
+/**
+ * Creates a prominent 3D volumetric arrow mesh group (Cylinder shaft + Cone head + Glowing Rings + Billboard Badge)
+ * pointing along the commanded satellite acceleration vector.
+ */
+function createVolumetricArrow(options = {}) {
+  const color = options.color || 0x00f0ff;
+  const shaftRadius = options.shaftRadius || 0.28;
+  const coneRadius = options.coneRadius || 0.75;
+  const coneHeight = options.coneHeight || 2.2;
+  const baseLength = options.totalLength || 8.0;
+  const shaftLength = Math.max(0.5, baseLength - coneHeight);
+
+  const group = new THREE.Group();
+
+  // Cylindrical shaft (Y-aligned, base at 0, top at shaftLength)
+  const shaftGeo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, shaftLength, 20);
+  shaftGeo.translate(0, shaftLength / 2, 0);
+
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: color,
+    emissive: color,
+    emissiveIntensity: 0.85,
+    metalness: 0.85,
+    roughness: 0.15,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const shaftMesh = new THREE.Mesh(shaftGeo, shaftMat);
+  group.add(shaftMesh);
+
+  // Conical tip (Y-aligned, base at shaftLength, apex at baseLength)
+  const coneGeo = new THREE.ConeGeometry(coneRadius, coneHeight, 20);
+  coneGeo.translate(0, shaftLength + coneHeight / 2, 0);
+
+  const coneMat = new THREE.MeshStandardMaterial({
+    color: color,
+    emissive: color,
+    emissiveIntensity: 0.95,
+    metalness: 0.85,
+    roughness: 0.15,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+  group.add(coneMesh);
+
+  // Accent glowing energy rings along the shaft
+  const ringGeo = new THREE.TorusGeometry(shaftRadius * 1.5, 0.08, 8, 24);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+  const ring1 = new THREE.Mesh(ringGeo, ringMat);
+  ring1.rotation.x = Math.PI / 2;
+  ring1.position.y = shaftLength * 0.35;
+  group.add(ring1);
+
+  const ring2 = new THREE.Mesh(ringGeo, ringMat);
+  ring2.rotation.x = Math.PI / 2;
+  ring2.position.y = shaftLength * 0.7;
+  group.add(ring2);
+
+  // Billboard Text Badge floating at arrow tip
+  const textSprite = createTextSprite("ACCELERATION ➔", { color: "#38bdf8", borderColor: "#00f0ff" });
+  textSprite.position.set(0, baseLength + 1.6, 0);
+  textSprite.scale.set(7.5, 1.8, 1);
+  group.add(textSprite);
+
+  group.userData = {
+    baseLength,
+    shaftMesh,
+    coneMesh,
+    shaftMat,
+    coneMat,
+    ringMat,
+    textSprite,
+  };
+
+  group.setVector = function(dir, length, labelText) {
+    if (!dir || dir.lengthSq() < 1e-6) return;
+    const normDir = dir.clone().normalize();
+    const up = new THREE.Vector3(0, 1, 0);
+    group.quaternion.setFromUnitVectors(up, normDir);
+
+    const targetLen = length || baseLength;
+    const scaleFactor = Math.max(0.4, Math.min(2.5, targetLen / baseLength));
+    group.scale.set(1.0, scaleFactor, 1.0);
+
+    // Keep sprite text aspect ratio unwarped
+    textSprite.scale.set(7.5, 1.8 / scaleFactor, 1.0);
+
+    if (labelText && textSprite.updateCanvasText) {
+      textSprite.updateCanvasText(labelText);
+    }
+  };
+
+  group.setOpacity = function(op) {
+    shaftMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.95));
+    coneMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.95));
+    ringMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.8));
+    textSprite.material.opacity = Math.max(0.0, Math.min(1.0, op));
+    group.visible = op > 0.01;
+  };
+
+  return group;
+}
+
+/**
+ * Recursively disposes of Three.js meshes, materials, and textures to avoid GPU memory leaks.
+ */
+function disposeNode(node) {
+  if (!node) return;
+  if (node.children) {
+    while (node.children.length > 0) {
+      const child = node.children[0];
+      disposeNode(child);
+      node.remove(child);
+    }
+  }
+  if (node.geometry) node.geometry.dispose();
+  if (node.material) {
+    if (Array.isArray(node.material)) {
+      node.material.forEach(m => m.dispose());
+    } else {
+      node.material.dispose();
+    }
+  }
+}
 
 function init() {
   const container = document.getElementById('canvas-container');
@@ -67,17 +252,17 @@ function init() {
   // Spacecraft Model
   createSpacecraft();
 
-  // Dynamic 3D Thrust Vector Arrow (points in direction of acceleration Delta-v)
-  thrustArrowMesh = new THREE.ArrowHelper(
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(0, 0, 0),
-    4.0,
-    0x38bdf8,
-    1.2,
-    0.8
-  );
-  thrustArrowMesh.visible = false;
-  scene.add(thrustArrowMesh);
+  // Dynamic Volumetric 3D Acceleration Vector Arrow
+  accelArrowGroup = createVolumetricArrow({
+    color: 0x00f0ff,
+    shaftRadius: 0.28,
+    coneRadius: 0.75,
+    coneHeight: 2.2,
+    totalLength: 8.0,
+  });
+  accelArrowGroup.visible = false;
+  scene.add(accelArrowGroup);
+  thrustArrowMesh = accelArrowGroup; // keep backward compatibility reference
 
   // Asteroid Model
   createAsteroid();
@@ -249,6 +434,8 @@ function loadTelemetryPayload(data) {
     shouldResetCamera = true;
     prevCameraTarget = null;
     isPlaying = true;
+    lastBurnInfo = null;
+    if (accelArrowGroup) accelArrowGroup.setOpacity(0.0);
 
     const summaryCard = document.getElementById('encounter-summary-card');
     if (summaryCard) summaryCard.style.display = 'none';
@@ -303,7 +490,7 @@ function renderManeuverTable(events) {
     badge.style.color = 'var(--accent-cyan)';
   }
   if (statusSummary) {
-    statusSummary.textContent = 'EVASION SEQUENCE ENGAGED';
+    statusSummary.textContent = 'EVASION SEQUENCE ENGAGED (CLICK ROW TO VIEW 3D ARROW)';
     statusSummary.style.color = 'var(--accent-green)';
   }
 
@@ -313,13 +500,27 @@ function renderManeuverTable(events) {
     const leadSecs = evt.time_to_tca_s.toFixed(0);
     const pcColor = evt.pc < 1e-5 ? 'var(--accent-green)' : (evt.pc < 1e-3 ? 'var(--accent-gold)' : 'var(--accent-red)');
     const pcStr = evt.pc < 1e-6 ? '< 1.0e-6' : evt.pc.toExponential(2);
+    const accelVal = (evt.dv_mps / 5.0).toFixed(2);
+
+    // Find nearest telemetry frame index
+    let targetIdx = 0;
+    if (telemetryFrames.length > 0) {
+      let minDiff = 1e9;
+      for (let i = 0; i < telemetryFrames.length; i++) {
+        const diff = Math.abs(telemetryFrames[i].sim_time_s - evt.time_s);
+        if (diff < minDiff) {
+          minDiff = diff;
+          targetIdx = i;
+        }
+      }
+    }
 
     html += `
-      <tr>
+      <tr class="clickable-burn-row" data-frame-idx="${targetIdx}" title="Click to jump to this burn and view the 3D acceleration arrow">
         <td style="font-weight: 700; color: var(--accent-cyan);">#${evt.burn_num}</td>
         <td>T+${evt.time_s.toFixed(1)}s</td>
         <td>${leadMins}m (${leadSecs}s)</td>
-        <td style="font-weight: 700; color: var(--accent-gold);">${evt.dv_mps.toFixed(3)} m/s</td>
+        <td style="font-weight: 700; color: var(--accent-gold);">${evt.dv_mps.toFixed(3)} m/s <span style="font-size: 10px; color: var(--accent-cyan);">(${accelVal} m/s²)</span></td>
         <td><span class="burn-chip">${evt.direction_desc}</span></td>
         <td>${evt.fuel_remaining_kg.toFixed(2)} kg</td>
         <td style="color: var(--accent-green); font-weight: 600;">${evt.miss_distance_m.toFixed(1)} m</td>
@@ -330,17 +531,34 @@ function renderManeuverTable(events) {
   });
 
   tableBody.innerHTML = html;
+
+  // Add click handlers to jump to burn frame and focus 3D acceleration arrow
+  const rows = tableBody.querySelectorAll('.clickable-burn-row');
+  rows.forEach((row) => {
+    row.style.cursor = 'pointer';
+    row.addEventListener('click', () => {
+      const fIdx = parseInt(row.getAttribute('data-frame-idx'));
+      if (!isNaN(fIdx) && fIdx >= 0 && fIdx < telemetryFrames.length) {
+        currentFrameIdx = fIdx;
+        isPlaying = false; // pause so user can inspect arrow
+        const playBtn = document.getElementById('play-pause-text');
+        if (playBtn) playBtn.textContent = 'PLAY';
+        const icon = document.getElementById('play-pause-icon');
+        if (icon) icon.textContent = '▶';
+        updateSimulationFrame();
+      }
+    });
+  });
 }
 
 function updateManeuverMarkers(events) {
   if (!maneuverMarkerGroup) return;
 
-  // Clear previous markers
+  // Clear previous markers with full GPU disposal
   while (maneuverMarkerGroup.children.length > 0) {
     const obj = maneuverMarkerGroup.children[0];
     maneuverMarkerGroup.remove(obj);
-    if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) obj.material.dispose();
+    disposeNode(obj);
   }
 
   if (!events || events.length === 0) return;
@@ -352,18 +570,29 @@ function updateManeuverMarkers(events) {
     const z = loc[2] * SCALE_COSMIC;
 
     // Glowing diamond marker at burn location
-    const geo = new THREE.OctahedronGeometry(0.9, 0);
+    const geo = new THREE.OctahedronGeometry(1.0, 0);
     const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: false });
     const marker = new THREE.Mesh(geo, mat);
     marker.position.set(x, y, z);
     maneuverMarkerGroup.add(marker);
 
-    // Thrust vector arrow
+    // Volumetric 3D Acceleration Arrow anchored along orbit path
     const dir = new THREE.Vector3(evt.thrust_dir_eci[0], evt.thrust_dir_eci[1], evt.thrust_dir_eci[2]);
     if (dir.lengthSq() > 1e-4) {
       dir.normalize();
-      const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(x, y, z), 7.0, 0x00f0ff, 2.0, 1.2);
-      maneuverMarkerGroup.add(arrow);
+      const markerArrow = createVolumetricArrow({
+        color: 0x00f0ff,
+        shaftRadius: 0.22,
+        coneRadius: 0.65,
+        coneHeight: 1.8,
+        totalLength: 7.0,
+      });
+      markerArrow.position.set(x, y, z);
+      const accelVal = (evt.dv_mps / 5.0).toFixed(2);
+      const labelText = `BURN #${evt.burn_num}: ${accelVal} m/s² ➔`;
+      markerArrow.setVector(dir, 7.0, labelText);
+      markerArrow.setOpacity(0.9);
+      maneuverMarkerGroup.add(markerArrow);
     }
   });
 }
@@ -488,26 +717,58 @@ function updateSimulationFrame() {
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
-  // 4. Dynamic 3D Thruster Burn & Vector Visualization
+  // 4. Dynamic Volumetric 3D Acceleration Arrow & Thruster Burn Visualization
   const isFiring = frame.action.is_firing;
   const banner = document.getElementById('maneuver-banner');
-  if (isFiring) {
-    if (banner) banner.style.display = 'block';
+  const arrowMode = document.getElementById('select-arrow-mode') ? document.getElementById('select-arrow-mode').value : 'auto';
 
-    // Extract exact 3D thrust direction in ECI
-    let tDir = new THREE.Vector3(0, 1, 0);
-    if (frame.action.thrust_dir_eci && (Math.abs(frame.action.thrust_dir_eci[0]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[1]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[2]) > 1e-4)) {
-      tDir.set(frame.action.thrust_dir_eci[0], frame.action.thrust_dir_eci[1], frame.action.thrust_dir_eci[2]).normalize();
-    } else if (frame.satellite.v_eci) {
-      tDir.set(frame.satellite.v_eci[0], frame.satellite.v_eci[1], frame.satellite.v_eci[2]).normalize();
+  // Extract exact 3D thrust / acceleration direction in ECI
+  let tDir = new THREE.Vector3(0, 1, 0);
+  if (frame.action.thrust_dir_eci && (Math.abs(frame.action.thrust_dir_eci[0]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[1]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[2]) > 1e-4)) {
+    tDir.set(frame.action.thrust_dir_eci[0], frame.action.thrust_dir_eci[1], frame.action.thrust_dir_eci[2]).normalize();
+  } else if (frame.satellite.v_eci) {
+    tDir.set(frame.satellite.v_eci[0], frame.satellite.v_eci[1], frame.satellite.v_eci[2]).normalize();
+  }
+
+  // Calculate acceleration magnitude (m/s²) = Delta-V / dt
+  const dt = (frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
+  const accelMag = isFiring ? (frame.action.dv_magnitude_mps / dt) : 0.0;
+
+  // Resolve human-readable LVLH coordinate direction
+  let dirDesc = "COASTING";
+  if (frame.action.dv_executed_lvlh) {
+    const [dr, dv, dh] = frame.action.dv_executed_lvlh;
+    const parts = [];
+    if (Math.abs(dv) > 0.05) parts.push(dv > 0 ? "+V (Along-Track)" : "-V (Retrograde)");
+    if (Math.abs(dr) > 0.05) parts.push(dr > 0 ? "+R (Radial Out)" : "-R (Radial In)");
+    if (Math.abs(dh) > 0.05) parts.push(dh > 0 ? "+H (Out-of-Plane)" : "-H (Out-of-Plane)");
+    if (parts.length > 0) dirDesc = parts.join(" + ");
+    else if (isFiring) dirDesc = "Evasive Thrust";
+  }
+
+  if (isFiring) {
+    lastBurnInfo = {
+      dir: tDir.clone(),
+      accelMag: accelMag,
+      dv: frame.action.dv_magnitude_mps,
+      dirDesc: dirDesc,
+      frameIdx: currentFrameIdx,
+    };
+  }
+
+  if (isFiring) {
+    if (banner) {
+      banner.style.display = 'block';
+      banner.innerHTML = `🚀 ACCELERATION: ${accelMag.toFixed(3)} m/s² ➔ [${dirDesc}]`;
     }
 
-    // 1. Point thrust vector arrow in direction of commanded satellite acceleration
-    if (thrustArrowMesh) {
-      thrustArrowMesh.visible = true;
-      thrustArrowMesh.position.set(satX, satY, satZ);
-      thrustArrowMesh.setDirection(tDir);
-      thrustArrowMesh.setLength(Math.max(3.0, Math.min(8.0, frame.action.dv_magnitude_mps * 3.5)));
+    // 1. Orient and position 3D Volumetric Acceleration Arrow directly outward from satellite
+    if (accelArrowGroup) {
+      accelArrowGroup.position.set(satX, satY, satZ);
+      const arrowLen = Math.max(7.0, Math.min(15.0, frame.action.dv_magnitude_mps * 4.5));
+      const badgeText = `ACCEL: ${accelMag.toFixed(2)} m/s² ➔`;
+      accelArrowGroup.setVector(tDir, arrowLen, badgeText);
+      accelArrowGroup.setOpacity(1.0);
     }
 
     // 2. Orient exhaust plume in opposite direction (Newton's 3rd Law: exhaust shoots backward)
@@ -521,8 +782,29 @@ function updateSimulationFrame() {
     }
   } else {
     if (banner) banner.style.display = 'none';
-    if (thrustArrowMesh) thrustArrowMesh.visible = false;
     if (plumeMesh) plumeMesh.material.opacity = 0.0;
+
+    // Check persistence / smooth fading decay
+    if (lastBurnInfo && arrowMode === 'persistent') {
+      // Keep pointing along the last executed burn vector anchored to current satellite position
+      if (accelArrowGroup) {
+        accelArrowGroup.position.set(satX, satY, satZ);
+        const badgeText = `ACCEL: ${lastBurnInfo.accelMag.toFixed(2)} m/s² ➔`;
+        accelArrowGroup.setVector(lastBurnInfo.dir, 8.0, badgeText);
+        accelArrowGroup.setOpacity(0.85);
+      }
+    } else if (lastBurnInfo && (currentFrameIdx - lastBurnInfo.frameIdx) <= 25 && (currentFrameIdx >= lastBurnInfo.frameIdx)) {
+      // Smooth decay over 25 frames (~125s sim time) so the user has ample time to observe the burn direction
+      const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
+      if (accelArrowGroup) {
+        accelArrowGroup.position.set(satX, satY, satZ);
+        const badgeText = `ACCEL (Fading): ${lastBurnInfo.accelMag.toFixed(2)} m/s² ➔`;
+        accelArrowGroup.setVector(lastBurnInfo.dir, 8.0, badgeText);
+        accelArrowGroup.setOpacity(decay * 0.85);
+      }
+    } else {
+      if (accelArrowGroup) accelArrowGroup.setOpacity(0.0);
+    }
   }
 
   // 5. Update Orbit Trails
@@ -737,7 +1019,36 @@ function updateHUD(frame) {
   const devElem = document.getElementById('telem-orbit-dev');
   if (devElem) devElem.textContent = frame.satellite.orbit_deviation_m.toFixed(1) + ' m';
 
-  // Action readouts
+  // Action & Acceleration readouts
+  const dt = (frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
+  const accelElem = document.getElementById('telem-accel');
+  const accelDirElem = document.getElementById('telem-accel-dir');
+  const arrowMode = document.getElementById('select-arrow-mode') ? document.getElementById('select-arrow-mode').value : 'auto';
+
+  if (frame.action.is_firing) {
+    const a = frame.action.dv_magnitude_mps / dt;
+    if (accelElem) accelElem.textContent = `${a.toFixed(3)} m/s²`;
+    let dirStr = "THRUSTING";
+    if (frame.action.dv_executed_lvlh) {
+      const [dr, dv, dh] = frame.action.dv_executed_lvlh;
+      const parts = [];
+      if (Math.abs(dv) > 0.05) parts.push(dv > 0 ? "+V Along-Track" : "-V Retrograde");
+      if (Math.abs(dr) > 0.05) parts.push(dr > 0 ? "+R Radial Out" : "-R Radial In");
+      if (Math.abs(dh) > 0.05) parts.push(dh > 0 ? "+H Normal" : "-H Normal");
+      if (parts.length > 0) dirStr = parts.join(" + ");
+    }
+    if (accelDirElem) accelDirElem.textContent = dirStr;
+  } else if (lastBurnInfo && arrowMode === 'persistent') {
+    if (accelElem) accelElem.textContent = `Last: ${lastBurnInfo.accelMag.toFixed(3)} m/s²`;
+    if (accelDirElem) accelDirElem.textContent = lastBurnInfo.dirDesc;
+  } else if (lastBurnInfo && (currentFrameIdx - lastBurnInfo.frameIdx) <= 25 && (currentFrameIdx >= lastBurnInfo.frameIdx)) {
+    if (accelElem) accelElem.textContent = `Post-Burn: ${lastBurnInfo.accelMag.toFixed(3)} m/s²`;
+    if (accelDirElem) accelDirElem.textContent = lastBurnInfo.dirDesc;
+  } else {
+    if (accelElem) accelElem.textContent = '0.000 m/s²';
+    if (accelDirElem) accelDirElem.textContent = 'COASTING';
+  }
+
   const fuel = frame.satellite.fuel_kg;
   const fuelElem = document.getElementById('telem-fuel');
   if (fuelElem) fuelElem.textContent = `${fuel.toFixed(1)} kg (${fuel.toFixed(0)}%)`;
@@ -861,17 +1172,18 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
       satFuel -= 0.46;
       evaded = true;
 
+      const vUnit = [vSat[0] / vC, vSat[1] / vC, vSat[2] / vC];
       events.push({
-        step_idx: step,
+        burn_num: 1,
         time_s: simTime,
         time_to_tca_s: timeToTca,
-        dv_magnitude_mps: dvStep,
-        action_executed_lvlh: [0.0, 2.0, 0.0],
+        dv_mps: dvStep,
+        direction_desc: '+Along-Track (+V)',
+        thrust_dir_eci: vUnit,
+        burn_location_eci: rSat,
         fuel_remaining_kg: satFuel,
-        pc_before: 1.2e-4,
-        pc_after: 0.0,
-        miss_before_m: missDistanceTarget,
-        miss_after_m: 450.0 + rand() * 150.0,
+        miss_distance_m: 450.0 + rand() * 150.0,
+        pc: 0.0,
         reason: 'Evasive Burn (+Along-Track)'
       });
     }
@@ -929,7 +1241,8 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
       action: {
         is_firing: isFiring,
         dv_magnitude_mps: dvStep,
-        cmd_dv_lvlh: isFiring ? [0.0, 2.0, 0.0] : [0.0, 0.0, 0.0],
+        dv_executed_lvlh: isFiring ? [0.0, 2.0, 0.0] : [0.0, 0.0, 0.0],
+        thrust_dir_eci: isFiring ? [vSat[0] / vC, vSat[1] / vC, vSat[2] / vC] : [0.0, 0.0, 0.0],
         burn_reason: isFiring ? 'Evasive Burn (+Along-Track)' : 'Coasting'
       },
       encounter: {
@@ -961,6 +1274,13 @@ function setupUIControls() {
     cameraMode = e.target.value;
     shouldResetCamera = true;
   });
+
+  const arrowModeSelect = document.getElementById('select-arrow-mode');
+  if (arrowModeSelect) {
+    arrowModeSelect.addEventListener('change', () => {
+      updateSimulationFrame();
+    });
+  }
 
   document.getElementById('select-regime').addEventListener('change', () => {
     fetchScenario();
