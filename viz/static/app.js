@@ -27,160 +27,73 @@ let summaryShown = false;
 const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
 
 /**
- * Creates an interactive 2D text billboard sprite rendered to HTML5 canvas.
- */
-function createTextSprite(text, options = {}) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-
-  function render(str) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // Rounded rectangular translucent badge
-    ctx.fillStyle = options.bgColor || 'rgba(5, 15, 35, 0.88)';
-    ctx.strokeStyle = options.borderColor || '#00f0ff';
-    ctx.lineWidth = 4;
-
-    const r = 18;
-    const x = 6, y = 6, w = canvas.width - 12, h = canvas.height - 12;
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // High-visibility glowing label
-    ctx.shadowColor = options.shadowColor || '#00f0ff';
-    ctx.shadowBlur = 10;
-    ctx.font = 'bold 32px "Segoe UI", Roboto, monospace, sans-serif';
-    ctx.fillStyle = options.color || '#38bdf8';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(str, canvas.width / 2, canvas.height / 2);
-    ctx.shadowBlur = 0;
-  }
-
-  render(text);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.minFilter = THREE.LinearFilter;
-  const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-
-  sprite.updateCanvasText = function(newText) {
-    render(newText);
-    texture.needsUpdate = true;
-  };
-
-  return sprite;
-}
-
-/**
- * Creates a prominent 3D volumetric arrow mesh group (Cylinder shaft + Cone head + Glowing Rings + Billboard Badge)
- * pointing along the commanded satellite acceleration vector.
+ * Creates a sleek line-style vector arrow (slender cylinder line shaft + sharp cone tip).
+ * Thickness is low ("just a line"), without floating text boxes, and its physical length
+ * directly depicts the burn / acceleration magnitude.
  */
 function createVolumetricArrow(options = {}) {
   const color = options.color || 0x00f0ff;
-  const shaftRadius = options.shaftRadius || 0.28;
-  const coneRadius = options.coneRadius || 0.75;
-  const coneHeight = options.coneHeight || 2.2;
-  const baseLength = options.totalLength || 8.0;
-  const shaftLength = Math.max(0.5, baseLength - coneHeight);
+  const shaftRadius = options.shaftRadius || 0.045; // sleek slender line
+  const coneRadius = options.coneRadius || 0.16;
+  const coneHeight = options.coneHeight || 0.65;
 
   const group = new THREE.Group();
 
-  // Cylindrical shaft (Y-aligned, base at 0, top at shaftLength)
-  const shaftGeo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, shaftLength, 20);
-  shaftGeo.translate(0, shaftLength / 2, 0);
+  // Slender line shaft: unit height (1.0) along +Y, base at y=0, top at y=1.0
+  const shaftGeo = new THREE.CylinderGeometry(shaftRadius, shaftRadius, 1.0, 16);
+  shaftGeo.translate(0, 0.5, 0);
 
-  const shaftMat = new THREE.MeshStandardMaterial({
+  const shaftMat = new THREE.MeshBasicMaterial({
     color: color,
-    emissive: color,
-    emissiveIntensity: 0.85,
-    metalness: 0.85,
-    roughness: 0.15,
     transparent: true,
     opacity: 0.95,
   });
   const shaftMesh = new THREE.Mesh(shaftGeo, shaftMat);
   group.add(shaftMesh);
 
-  // Conical tip (Y-aligned, base at shaftLength, apex at baseLength)
-  const coneGeo = new THREE.ConeGeometry(coneRadius, coneHeight, 20);
-  coneGeo.translate(0, shaftLength + coneHeight / 2, 0);
+  // Sharp conical tip: base at y=0, apex at y=coneHeight
+  const coneGeo = new THREE.ConeGeometry(coneRadius, coneHeight, 16);
+  coneGeo.translate(0, coneHeight / 2, 0);
 
-  const coneMat = new THREE.MeshStandardMaterial({
+  const coneMat = new THREE.MeshBasicMaterial({
     color: color,
-    emissive: color,
-    emissiveIntensity: 0.95,
-    metalness: 0.85,
-    roughness: 0.15,
     transparent: true,
     opacity: 0.95,
   });
   const coneMesh = new THREE.Mesh(coneGeo, coneMat);
   group.add(coneMesh);
 
-  // Accent glowing energy rings along the shaft
-  const ringGeo = new THREE.TorusGeometry(shaftRadius * 1.5, 0.08, 8, 24);
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
-  const ring1 = new THREE.Mesh(ringGeo, ringMat);
-  ring1.rotation.x = Math.PI / 2;
-  ring1.position.y = shaftLength * 0.35;
-  group.add(ring1);
-
-  const ring2 = new THREE.Mesh(ringGeo, ringMat);
-  ring2.rotation.x = Math.PI / 2;
-  ring2.position.y = shaftLength * 0.7;
-  group.add(ring2);
-
-  // Billboard Text Badge floating at arrow tip
-  const textSprite = createTextSprite("ACCELERATION ➔", { color: "#38bdf8", borderColor: "#00f0ff" });
-  textSprite.position.set(0, baseLength + 1.6, 0);
-  textSprite.scale.set(7.5, 1.8, 1);
-  group.add(textSprite);
-
   group.userData = {
-    baseLength,
     shaftMesh,
     coneMesh,
     shaftMat,
     coneMat,
-    ringMat,
-    textSprite,
+    coneHeight,
   };
 
-  group.setVector = function(dir, length, labelText) {
+  /**
+   * Sets direction and length of the vector arrow.
+   * Total length directly depicts the burn magnitude.
+   */
+  group.setVector = function(dir, length) {
     if (!dir || dir.lengthSq() < 1e-6) return;
     const normDir = dir.clone().normalize();
     const up = new THREE.Vector3(0, 1, 0);
     group.quaternion.setFromUnitVectors(up, normDir);
 
-    const targetLen = length || baseLength;
-    const scaleFactor = Math.max(0.4, Math.min(2.5, targetLen / baseLength));
-    group.scale.set(1.0, scaleFactor, 1.0);
+    const totalLen = Math.max(0.75, length || 1.0);
+    const shaftLen = Math.max(0.05, totalLen - coneHeight);
 
-    // Keep sprite text aspect ratio unwarped
-    textSprite.scale.set(7.5, 1.8 / scaleFactor, 1.0);
+    // Scale shaft along Y to shaftLen without distorting radius
+    shaftMesh.scale.set(1.0, shaftLen, 1.0);
 
-    if (labelText && textSprite.updateCanvasText) {
-      textSprite.updateCanvasText(labelText);
-    }
+    // Position cone tip exactly at the end of the shaft
+    coneMesh.position.set(0, shaftLen, 0);
   };
 
   group.setOpacity = function(op) {
-    shaftMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.95));
-    coneMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.95));
-    ringMat.opacity = Math.max(0.0, Math.min(1.0, op * 0.8));
-    textSprite.material.opacity = Math.max(0.0, Math.min(1.0, op));
+    shaftMat.opacity = Math.max(0.0, Math.min(1.0, op));
+    coneMat.opacity = Math.max(0.0, Math.min(1.0, op));
     group.visible = op > 0.01;
   };
 
@@ -252,13 +165,12 @@ function init() {
   // Spacecraft Model
   createSpacecraft();
 
-  // Dynamic Volumetric 3D Acceleration Vector Arrow
+  // Dynamic Sleek Line Acceleration Vector Arrow (length depicts burn value)
   accelArrowGroup = createVolumetricArrow({
     color: 0x00f0ff,
-    shaftRadius: 0.28,
-    coneRadius: 0.75,
-    coneHeight: 2.2,
-    totalLength: 8.0,
+    shaftRadius: 0.045,
+    coneRadius: 0.16,
+    coneHeight: 0.65,
   });
   accelArrowGroup.visible = false;
   scene.add(accelArrowGroup);
@@ -576,21 +488,20 @@ function updateManeuverMarkers(events) {
     marker.position.set(x, y, z);
     maneuverMarkerGroup.add(marker);
 
-    // Volumetric 3D Acceleration Arrow anchored along orbit path
+    // Sleek line-style acceleration vector arrow anchored along orbit path (length depicts burn value)
     const dir = new THREE.Vector3(evt.thrust_dir_eci[0], evt.thrust_dir_eci[1], evt.thrust_dir_eci[2]);
     if (dir.lengthSq() > 1e-4) {
       dir.normalize();
       const markerArrow = createVolumetricArrow({
         color: 0x00f0ff,
-        shaftRadius: 0.22,
-        coneRadius: 0.65,
-        coneHeight: 1.8,
-        totalLength: 7.0,
+        shaftRadius: 0.045,
+        coneRadius: 0.16,
+        coneHeight: 0.65,
       });
       markerArrow.position.set(x, y, z);
-      const accelVal = (evt.dv_mps / 5.0).toFixed(2);
-      const labelText = `BURN #${evt.burn_num}: ${accelVal} m/s² ➔`;
-      markerArrow.setVector(dir, 7.0, labelText);
+      // Vector length directly depicts burn magnitude (Delta-V)
+      const arrowLen = Math.max(0.8, evt.dv_mps * 5.0);
+      markerArrow.setVector(dir, arrowLen);
       markerArrow.setOpacity(0.9);
       maneuverMarkerGroup.add(markerArrow);
     }
@@ -759,15 +670,16 @@ function updateSimulationFrame() {
   if (isFiring) {
     if (banner) {
       banner.style.display = 'block';
-      banner.innerHTML = `🚀 ACCELERATION: ${accelMag.toFixed(3)} m/s² ➔ [${dirDesc}]`;
+      banner.innerHTML = `🚀 EVASIVE ACCELERATION ACTIVE ➔ [${dirDesc}]`;
     }
 
-    // 1. Orient and position 3D Volumetric Acceleration Arrow directly outward from satellite
+    // 1. Orient and position 3D Sleek Line Acceleration Arrow directly outward from satellite
+    // Length directly depicts the burn value (Delta-V magnitude in m/s)
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
-      const arrowLen = Math.max(7.0, Math.min(15.0, frame.action.dv_magnitude_mps * 4.5));
-      const badgeText = `ACCEL: ${accelMag.toFixed(2)} m/s² ➔`;
-      accelArrowGroup.setVector(tDir, arrowLen, badgeText);
+      const burnVal = frame.action.dv_magnitude_mps || 0.0;
+      const arrowLen = Math.max(0.8, burnVal * 5.0);
+      accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
 
@@ -789,8 +701,8 @@ function updateSimulationFrame() {
       // Keep pointing along the last executed burn vector anchored to current satellite position
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const badgeText = `ACCEL: ${lastBurnInfo.accelMag.toFixed(2)} m/s² ➔`;
-        accelArrowGroup.setVector(lastBurnInfo.dir, 8.0, badgeText);
+        const arrowLen = Math.max(0.8, lastBurnInfo.dv * 5.0);
+        accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
       }
     } else if (lastBurnInfo && (currentFrameIdx - lastBurnInfo.frameIdx) <= 25 && (currentFrameIdx >= lastBurnInfo.frameIdx)) {
@@ -798,8 +710,8 @@ function updateSimulationFrame() {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const badgeText = `ACCEL (Fading): ${lastBurnInfo.accelMag.toFixed(2)} m/s² ➔`;
-        accelArrowGroup.setVector(lastBurnInfo.dir, 8.0, badgeText);
+        const arrowLen = Math.max(0.8, lastBurnInfo.dv * 5.0);
+        accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
       }
     } else {
