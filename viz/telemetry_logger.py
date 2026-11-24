@@ -25,7 +25,18 @@ class TelemetryLogger:
         self.frames: List[Dict[str, Any]] = []
         self.maneuver_events: List[Dict[str, Any]] = []
         self.sat_past_orbit: List[List[float]] = []
+        self.sat_passive_orbit: List[List[float]] = []
         self.ast_past_orbit: List[List[float]] = []
+        self.summary: Dict[str, Any] = {}
+
+    def set_passive_orbit(self, orbit_points: List[List[float]], passive_min_dist: float):
+        """Stores the unperturbed passive satellite orbit and its closest encounter distance."""
+        self.sat_passive_orbit = orbit_points
+        self.summary["passive_min_distance_m"] = float(passive_min_dist)
+
+    def set_summary(self, summary_dict: Dict[str, Any]):
+        """Sets summary metrics for the entire encounter episode."""
+        self.summary.update(summary_dict)
 
     def record_step(
         self,
@@ -191,8 +202,10 @@ class TelemetryLogger:
             "scenario_name": self.scenario_name,
             "total_frames": len(self.frames),
             "sat_past_orbit": self.sat_past_orbit,
+            "sat_passive_orbit": self.sat_passive_orbit,
             "ast_past_orbit": self.ast_past_orbit,
             "maneuver_events": self.maneuver_events,
+            "summary": self.summary,
             "frames": self.frames,
         }
         with open(filepath, "w") as f:

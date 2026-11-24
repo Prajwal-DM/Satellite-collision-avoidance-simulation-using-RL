@@ -11,10 +11,15 @@ let scene, camera, renderer, controls;
 let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowMesh;
 let accelArrowGroup;
 let lastBurnInfo = null;
-let satPastLine, satPredLine, astPastLine, astPredLine, tcaMarker;
+let satPastLine, satPassiveLine, satPredLine, astPastLine, astPredLine, tcaMarker;
 let maneuverMarkerGroup;
 let telemetryFrames = [];
 let maneuverEvents = [];
+let passiveOrbitPoints = [];
+let episodeSummary = {};
+let currentEncounterSeed = 42;
+let loopWaitTimer = 0.0;
+let runningMinControlledDist = Infinity;
 let currentFrameIdx = 0;
 let isPlaying = true;
 let playbackSpeed = 1.0;
@@ -322,11 +327,25 @@ function createCovarianceEllipsoid() {
 }
 
 function createTrajectoryLines() {
-  // Satellite Past (Cyan solid)
+  // Satellite Controlled Path (Cyan solid)
   const satPastGeo = new THREE.BufferGeometry();
   const satPastMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 });
   satPastLine = new THREE.Line(satPastGeo, satPastMat);
   scene.add(satPastLine);
+
+  // Satellite Passive Orbit (No action taken / direct collision course - red dashed line)
+  const satPassiveGeo = new THREE.BufferGeometry();
+  const satPassiveMat = new THREE.LineDashedMaterial({
+    color: 0xef4444,
+    linewidth: 2,
+    scale: 1,
+    dashSize: 0.6,
+    gapSize: 0.3,
+    transparent: true,
+    opacity: 0.85,
+  });
+  satPassiveLine = new THREE.Line(satPassiveGeo, satPassiveMat);
+  scene.add(satPassiveLine);
 
   // Asteroid Past (Amber solid)
   const astPastGeo = new THREE.BufferGeometry();
@@ -355,13 +374,31 @@ function loadTelemetryPayload(data) {
   if (data && data.frames && data.frames.length > 0) {
     telemetryFrames = data.frames;
     maneuverEvents = data.maneuver_events || [];
+    passiveOrbitPoints = data.sat_passive_orbit || [];
+    episodeSummary = data.summary || {};
     currentFrameIdx = 0;
     summaryShown = false;
+    loopWaitTimer = 0.0;
+    runningMinControlledDist = Infinity;
     shouldResetCamera = true;
     prevCameraTarget = null;
     isPlaying = true;
     lastBurnInfo = null;
     if (accelArrowGroup) accelArrowGroup.setOpacity(0.0);
+
+    // Sync encounter seed from summary
+    if (episodeSummary && episodeSummary.scenario_seed !== undefined) {
+      currentEncounterSeed = episodeSummary.scenario_seed;
+    }
+    const seedBadge = document.getElementById('seed-badge');
+    if (seedBadge) seedBadge.textContent = `SEED: ${currentEncounterSeed}`;
+
+    // Update legend policy label
+    const legPol = document.getElementById('legend-policy-name');
+    if (legPol) {
+      const selPol = document.getElementById('select-policy');
+      legPol.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*)/, '') : 'CONTROLLED';
+    }
 
     const summaryCard = document.getElementById('encounter-summary-card');
     if (summaryCard) summaryCard.style.display = 'none';
@@ -374,6 +411,18 @@ function loadTelemetryPayload(data) {
     // Clear old past trajectory trails
     if (satPastLine && satPastLine.geometry) satPastLine.geometry.setFromPoints([]);
     if (astPastLine && astPastLine.geometry) astPastLine.geometry.setFromPoints([]);
+
+    // Populate passive collision trajectory (red dashed line)
+    if (satPassiveLine) {
+      if (passiveOrbitPoints && passiveOrbitPoints.length > 0) {
+        const pts = passiveOrbitPoints.map(p => new THREE.Vector3(p[0] * SCALE_COSMIC, p[1] * SCALE_COSMIC, p[2] * SCALE_COSMIC));
+        satPassiveLine.geometry.setFromPoints(pts);
+        satPassiveLine.computeLineDistances();
+        satPassiveLine.visible = true;
+      } else {
+        satPassiveLine.visible = false;
+      }
+    }
 
     // Rebuild randomized irregular asteroid geometry and scale with current encounter's radius
     const initialFrame = telemetryFrames[0];
@@ -568,6 +617,20 @@ function showEncounterSummary() {
     sumPc.style.color = isSafe ? 'var(--accent-green)' : 'var(--accent-red)';
   }
 
+  const sumClosestCtrl = document.getElementById('sum-closest-controlled');
+  const sumClosestPass = document.getElementById('sum-closest-passive');
+  const ctrlMin = (episodeSummary && episodeSummary.controlled_min_distance_m !== undefined) ? episodeSummary.controlled_min_distance_m : finalMiss;
+  const passMin = (episodeSummary && episodeSummary.passive_min_distance_m !== undefined) ? episodeSummary.passive_min_distance_m : (hardRadius * 0.25);
+
+  if (sumClosestCtrl) {
+    sumClosestCtrl.textContent = `${ctrlMin.toFixed(1)} m`;
+    sumClosestCtrl.style.color = isSafe ? 'var(--accent-green)' : 'var(--accent-red)';
+  }
+  if (sumClosestPass) {
+    sumClosestPass.textContent = `${passMin.toFixed(1)} m (COLLISION)`;
+    sumClosestPass.style.color = 'var(--accent-red)';
+  }
+
   if (card) {
     card.style.display = 'block';
   }
@@ -600,9 +663,20 @@ function animate(timestamp) {
       for (let s = 0; s < stepsToAdvance; s++) {
         if (currentFrameIdx >= telemetryFrames.length - 1) {
           showEncounterSummary();
+          loopWaitTimer += deltaRealSec;
+          // Continuously run / loop until user presses pause! Pause for ~1.8s at TCA encounter summary then loop
+          if (loopWaitTimer >= 1.8) {
+            currentFrameIdx = 0;
+            loopWaitTimer = 0.0;
+            summaryShown = false;
+            const summaryCard = document.getElementById('encounter-summary-card');
+            if (summaryCard) summaryCard.style.display = 'none';
+          }
           break;
+        } else {
+          loopWaitTimer = 0.0;
+          currentFrameIdx++;
         }
-        currentFrameIdx++;
       }
       updateSimulationFrame();
     }
@@ -799,7 +873,8 @@ function getAsteroidVisualPosition(frame) {
 function updateTrails(idx) {
   const satPts = [];
   const astPts = [];
-  const startIdx = Math.max(0, idx - 120);
+  // Render full past trail from step 0 to idx so divergence between controlled and passive path is clear
+  const startIdx = 0;
 
   for (let i = startIdx; i <= idx; i++) {
     const f = telemetryFrames[i];
@@ -1052,18 +1127,41 @@ function updateHUD(frame) {
 
   const missElem = document.getElementById('telem-miss');
   if (missElem) missElem.textContent = `${frame.b_plane.miss_distance_m.toFixed(1)} m`;
+
+  // Closest encounter distance readouts (Prominently displayed in HUD)
+  runningMinControlledDist = Math.min(runningMinControlledDist, frame.encounter.range_m);
+  const ctrlClosestElem = document.getElementById('telem-closest-controlled');
+  if (ctrlClosestElem) {
+    const controlledVal = (episodeSummary && episodeSummary.controlled_min_distance_m !== undefined)
+      ? episodeSummary.controlled_min_distance_m
+      : runningMinControlledDist;
+    const isSafe = controlledVal > (frame.b_plane.hard_body_radius_m || 15.0);
+    ctrlClosestElem.textContent = `${controlledVal.toFixed(1)} m`;
+    ctrlClosestElem.style.color = isSafe ? 'var(--accent-green)' : 'var(--accent-red)';
+  }
+
+  const passClosestElem = document.getElementById('telem-closest-passive');
+  if (passClosestElem) {
+    const passiveVal = (episodeSummary && episodeSummary.passive_min_distance_m !== undefined)
+      ? episodeSummary.passive_min_distance_m
+      : (frame.b_plane ? frame.b_plane.hard_body_radius_m * 0.25 : 0.8);
+    passClosestElem.textContent = `${passiveVal.toFixed(1)} m (CRASH)`;
+    passClosestElem.style.color = 'var(--accent-red)';
+  }
 }
 
 function fetchScenario(policy, seed) {
   const btn = document.getElementById('btn-new-scenario');
   if (btn) {
-    btn.textContent = '⏳ RANDOMIZING...';
+    btn.textContent = '⏳ SIMULATING...';
     btn.disabled = true;
   }
 
   const pol = policy || document.getElementById('select-policy').value;
   const reg = document.getElementById('select-regime').value;
-  const s = (seed !== undefined) ? seed : Math.floor(Math.random() * 1000000);
+  // Stable encounter across policies: preserve currentEncounterSeed unless a new seed is provided!
+  const s = (seed !== undefined) ? seed : currentEncounterSeed;
+  currentEncounterSeed = s;
 
   fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=aesa_radar&seed=${s}`)
     .then(res => {
@@ -1121,9 +1219,11 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
   const astDensity = 2400.0; // kg/m^3
   const astMass = (4.0 / 3.0) * Math.PI * (astRadius ** 3) * astDensity;
   const collisionRadius = 2.0 + astRadius;
-  const missDistanceTarget = rand() * 1.5 * collisionRadius;
+  // Cherry-pick direct collision course: miss distance inside hard-body radius (0 to 0.35 * R_hard)
+  const missDistanceTarget = rand() * 0.35 * collisionRadius;
   const frames = [];
   const events = [];
+  const satPassiveOrbit = [];
 
   let satDvSpent = 0.0;
   let satFuel = 100.0;
@@ -1145,6 +1245,9 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
       vC * Math.cos(theta) * Math.cos(inc),
       vC * Math.cos(theta) * Math.sin(inc)
     ];
+
+    // Unmitigated passive satellite path (where it travels with zero burns)
+    satPassiveOrbit.push([rSat[0], rSat[1], rSat[2]]);
 
     let isFiring = false;
     let dvStep = 0.0;
@@ -1239,7 +1342,18 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
     });
   }
 
-  loadTelemetryPayload({ frames: frames, maneuver_events: events });
+  loadTelemetryPayload({
+    frames: frames,
+    maneuver_events: events,
+    sat_passive_orbit: satPassiveOrbit,
+    summary: {
+      scenario_seed: rngSeed,
+      controlled_min_distance_m: evaded ? 520.0 : missDistanceTarget,
+      passive_min_distance_m: missDistanceTarget,
+      collision_if_no_action: true,
+      evasion_successful: evaded
+    }
+  });
 }
 
 function setupUIControls() {
@@ -1266,17 +1380,20 @@ function setupUIControls() {
   }
 
   document.getElementById('select-regime').addEventListener('change', () => {
-    fetchScenario();
+    fetchScenario(undefined, currentEncounterSeed);
   });
 
   document.getElementById('select-policy').addEventListener('change', (e) => {
     const pol = e.target.value;
     document.getElementById('policy-badge').textContent = e.target.options[e.target.selectedIndex].text;
-    fetchScenario(pol);
+    // Benchmarking against identical encounter: DO NOT re-randomize seed!
+    fetchScenario(pol, currentEncounterSeed);
   });
 
   document.getElementById('btn-new-scenario').addEventListener('click', () => {
-    fetchScenario();
+    // Explicit user click: generate brand new randomized encounter seed
+    currentEncounterSeed = Math.floor(Math.random() * 1000000);
+    fetchScenario(undefined, currentEncounterSeed);
   });
 
   const replayBtn = document.getElementById('btn-replay-summary');

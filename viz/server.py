@@ -22,6 +22,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from stable_baselines3 import PPO, SAC
 
 from envs.asteroid_dodger_env import AsteroidDodgerEnv
+from physics.thruster import ThrusterModel
+from physics.system_propagator import SystemPropagator
 from agents.baselines import (
     PassivePolicy,
     OptimalBPlanePolicy,
@@ -82,6 +84,57 @@ def get_policy(policy_name: str):
     return pol
 
 
+def compute_passive_trajectory(scenario_params, total_steps: int, step_dt: float):
+    """
+    Propagates unperturbed passive satellite orbit (zero thrust) under the exact
+    coupled dynamics to determine where the satellite would travel if no action is taken.
+    """
+    thruster = ThrusterModel(dry_mass_kg=400.0, initial_fuel_mass_kg=100.0)
+    prop = SystemPropagator(
+        thruster=thruster,
+        satellite_radius_m=2.0,
+        asteroid_radius_m=scenario_params.asteroid_radius_m,
+        asteroid_mass_kg=scenario_params.asteroid_mass_kg,
+        include_j2=True,
+        include_drag=True,
+    )
+    y = scenario_params.y0_coupled.copy()
+    sat_passive_orbit = [[float(x) for x in y[0:3]]]
+    r_sat_0 = y[0:3]
+    r_ast_0 = y[7:10]
+    min_dist = float(np.linalg.norm(r_ast_0 - r_sat_0))
+    t = 0.0
+
+    for _ in range(total_steps):
+        r_sat_prev = y[0:3].copy()
+        r_ast_prev = y[7:10].copy()
+
+        t, y, _ = prop.step(
+            t_current=t,
+            dt=step_dt,
+            y_current=y,
+            commanded_thrust_lvlh=np.zeros(3),
+            rng=None,
+            apply_noise=False,
+        )
+        sat_passive_orbit.append([float(x) for x in y[0:3]])
+
+        # Continuous-time closest approach
+        dr_0 = r_ast_prev - r_sat_prev
+        dr_1 = y[7:10] - y[0:3]
+        v_rel = (dr_1 - dr_0) / step_dt
+        v_sq = float(np.dot(v_rel, v_rel))
+        if v_sq > 1e-12:
+            tau_star = float(np.clip(-np.dot(dr_0, v_rel) / v_sq, 0.0, step_dt))
+            d_min_step = float(np.linalg.norm(dr_0 + tau_star * v_rel))
+        else:
+            d_min_step = min(float(np.linalg.norm(dr_0)), float(np.linalg.norm(dr_1)))
+        d_min_step = min(d_min_step, float(np.linalg.norm(dr_0)), float(np.linalg.norm(dr_1)))
+        min_dist = min(min_dist, d_min_step)
+
+    return sat_passive_orbit, min_dist
+
+
 def generate_episode_telemetry(
     policy_name: str = "ppo",
     seed: int = 42,
@@ -103,6 +156,7 @@ def generate_episode_telemetry(
     opts = {
         "regime": regime,
         "use_realistic_sensor": use_realistic_sensor,
+        "guaranteed_high_risk": True,
         "extended_warning": (regime in ("extended", "strategic_realistic")),
     }
     obs, info = env.reset(seed=seed, options=opts)
@@ -155,6 +209,32 @@ def generate_episode_telemetry(
             is_firing=is_firing,
             burn_reason=f"Maneuver: Pc={env._latest_pc:.2e}",
         )
+
+    # Compute unmitigated passive trajectory (no action taken)
+    total_passive_steps = max(len(logger.frames), int(np.ceil((env._tca_target_time + 30.0) / env.step_dt_s)))
+    passive_orbit, passive_min_d = compute_passive_trajectory(
+        env.scenario_params,
+        total_steps=total_passive_steps,
+        step_dt=env.step_dt_s,
+    )
+    logger.set_passive_orbit(passive_orbit, passive_min_d)
+
+    controlled_min_d = env._min_encounter_distance_m
+    hard_radius = env.propagator.collision_radius_m
+    evaded = (controlled_min_d > hard_radius) and not env._collision_occurred
+
+    logger.set_summary({
+        "scenario_seed": seed,
+        "policy_name": policy_name,
+        "regime": regime,
+        "target_tca_s": float(env._tca_target_time),
+        "hard_body_radius_m": float(hard_radius),
+        "asteroid_radius_m": float(env.scenario_params.asteroid_radius_m),
+        "controlled_min_distance_m": float(controlled_min_d),
+        "passive_min_distance_m": float(passive_min_d),
+        "collision_if_no_action": bool(passive_min_d <= hard_radius),
+        "evasion_successful": bool(evaded),
+    })
 
     out_file = Path(out_filepath) if out_filepath else (DATA_DIR / "latest_episode.json")
     logger.export_json(str(out_file))

@@ -136,8 +136,9 @@ class ScenarioGenerator:
         i_B, j_B, k_B = b_plane_basis(v_rel_tca)
 
         if guaranteed_high_risk:
-            # Miss distance within 0 to 1.5 times the hard-body collision radius
-            miss_dist = float(rng.uniform(0.0, 1.5 * combined_radius))
+            # Cherry-pick direct collision course: miss distance strictly inside hard-body collision sphere (0 to 0.40 * combined_radius)
+            # Guarantees a physical hard-body collision if no action is taken (Pc ~ 1.0)
+            miss_dist = float(rng.uniform(0.0, 0.40 * combined_radius))
         else:
             # Mixed risk distribution (up to 5 times collision radius)
             miss_dist = float(rng.uniform(0.0, 5.0 * combined_radius))
