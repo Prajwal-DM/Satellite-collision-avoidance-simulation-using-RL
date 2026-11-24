@@ -85,15 +85,17 @@ def get_policy(policy_name: str):
 def generate_episode_telemetry(
     policy_name: str = "ppo",
     seed: int = 42,
-    regime: str = "extended",
+    regime: str = "tactical",
     use_realistic_sensor: bool = True,
     out_filepath: Optional[str] = None,
 ) -> dict:
-    """Runs a complete episode with realistic sensor least-count and extended horizon."""
+    """Runs a complete episode with realistic sensor least-count and randomized scenario."""
     pol = get_policy(policy_name)
+    step_dt = 15.0 if regime in ("extended", "strategic_realistic") else 5.0
     env = AsteroidDodgerEnv(
         discrete_actions=False,
         regime=regime,
+        step_dt_s=step_dt,
         use_realistic_sensor=use_realistic_sensor,
     )
     logger = TelemetryLogger(scenario_name=f"{policy_name.upper()}_{regime.upper()}_{seed}")
@@ -174,16 +176,16 @@ def get_replay_data():
 def run_episode(
     policy: str = Query("ppo"),
     seed: Optional[int] = Query(None),
-    regime: str = Query("extended"),
-    sensor: str = Query("rvs3000"),
+    regime: str = Query("tactical"),
+    sensor: str = Query("aesa_radar"),
 ):
-    rng_seed = seed if seed is not None else int(np.random.randint(0, 100000))
-    use_rvs = (sensor == "rvs3000")
+    rng_seed = seed if seed is not None else int(np.random.randint(0, 1000000))
+    use_realistic = (sensor != "generic")
     data = generate_episode_telemetry(
         policy_name=policy,
         seed=rng_seed,
         regime=regime,
-        use_realistic_sensor=use_rvs,
+        use_realistic_sensor=use_realistic,
     )
     return JSONResponse(content=data)
 

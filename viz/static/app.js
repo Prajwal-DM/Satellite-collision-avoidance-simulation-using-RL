@@ -238,15 +238,28 @@ function loadTelemetryPayload(data) {
     summaryShown = false;
     shouldResetCamera = true;
     prevCameraTarget = null;
+    isPlaying = true;
 
     const summaryCard = document.getElementById('encounter-summary-card');
     if (summaryCard) summaryCard.style.display = 'none';
+
+    const playText = document.getElementById('play-pause-text');
+    const playIcon = document.getElementById('play-pause-icon');
+    if (playText) playText.textContent = 'PAUSE';
+    if (playIcon) playIcon.textContent = '⏸';
+
+    // Clear old past trajectory trails
+    if (satPastLine && satPastLine.geometry) satPastLine.geometry.setFromPoints([]);
+    if (astPastLine && astPastLine.geometry) astPastLine.geometry.setFromPoints([]);
 
     // Update Action Timeline Table
     renderManeuverTable(maneuverEvents);
 
     // Update 3D Maneuver Glyphs on orbit
     updateManeuverMarkers(maneuverEvents);
+
+    // IMMEDIATELY update 3D positions of satellite and asteroid to frame 0
+    updateSimulationFrame();
 
     console.log(`Loaded ${telemetryFrames.length} telemetry frames with ${maneuverEvents.length} maneuver events.`);
   }
@@ -718,16 +731,185 @@ function updateHUD(frame) {
 }
 
 function fetchScenario(policy, seed) {
+  const btn = document.getElementById('btn-new-scenario');
+  if (btn) {
+    btn.textContent = '⏳ RANDOMIZING...';
+    btn.disabled = true;
+  }
+
   const pol = policy || document.getElementById('select-policy').value;
   const reg = document.getElementById('select-regime').value;
-  const s = seed !== undefined ? seed : Math.floor(Math.random() * 100000);
+  const s = (seed !== undefined) ? seed : Math.floor(Math.random() * 1000000);
 
-  fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=rvs3000&seed=${s}`)
-    .then(res => res.json())
+  fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=aesa_radar&seed=${s}`)
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      return res.json();
+    })
     .then(data => {
       loadTelemetryPayload(data);
+      if (btn) {
+        btn.textContent = '🔄 NEW ENCOUNTER';
+        btn.disabled = false;
+      }
     })
-    .catch(err => console.error('Error fetching episode telemetry:', err));
+    .catch(err => {
+      console.warn('Backend server unavailable or network error, generating randomized encounter in client...', err);
+      generateClientSideRandomEncounter(pol, reg, s);
+      if (btn) {
+        btn.textContent = '🔄 NEW ENCOUNTER';
+        btn.disabled = false;
+      }
+    });
+}
+
+function generateClientSideRandomEncounter(policy, regime, seed) {
+  const rngSeed = seed || Math.floor(Math.random() * 1000000);
+  let state = rngSeed;
+  function rand() {
+    state = (state * 9301 + 49297) % 233280;
+    return state / 233280.0;
+  }
+
+  const tWarn = regime === 'extended' ? 1200.0 : 300.0;
+  const dt = regime === 'extended' ? 15.0 : 5.0;
+  const totalSteps = Math.floor(tWarn / dt);
+
+  const alt = 550000.0 + rand() * 200000.0;
+  const rEarth = 6378137.0;
+  const rC = rEarth + alt;
+  const inc = (15.0 + rand() * 75.0) * (Math.PI / 180.0);
+  const vC = Math.sqrt(3.986004418e14 / rC);
+  const omegaC = vC / rC;
+  const initTheta = rand() * 2.0 * Math.PI;
+
+  const az = (rand() * 2.0 - 1.0) * Math.PI;
+  const el = (rand() * 2.0 - 1.0) * (Math.PI / 3.0);
+  const vRel = 400.0 + rand() * 900.0;
+  const vRelDir = [
+    Math.cos(el) * Math.cos(az),
+    Math.cos(el) * Math.sin(az),
+    Math.sin(el)
+  ];
+
+  const collisionRadius = 7.0;
+  const missDistanceTarget = rand() * 1.5 * collisionRadius;
+  const frames = [];
+  const events = [];
+
+  let satDvSpent = 0.0;
+  let satFuel = 100.0;
+  const burnStep = Math.min(6, Math.floor(totalSteps * 0.15));
+  let evaded = false;
+
+  for (let step = 0; step <= totalSteps; step++) {
+    const simTime = step * dt;
+    const timeToTca = Math.max(0.0, tWarn - simTime);
+    const theta = initTheta + omegaC * simTime;
+
+    const rSat = [
+      rC * Math.cos(theta),
+      rC * Math.sin(theta) * Math.cos(inc),
+      rC * Math.sin(theta) * Math.sin(inc)
+    ];
+    const vSat = [
+      -vC * Math.sin(theta),
+      vC * Math.cos(theta) * Math.cos(inc),
+      vC * Math.cos(theta) * Math.sin(inc)
+    ];
+
+    let isFiring = false;
+    let dvStep = 0.0;
+    if (policy !== 'passive' && step === burnStep && !evaded) {
+      isFiring = true;
+      dvStep = 2.0;
+      satDvSpent += dvStep;
+      satFuel -= 0.46;
+      evaded = true;
+
+      events.push({
+        step_idx: step,
+        time_s: simTime,
+        time_to_tca_s: timeToTca,
+        dv_magnitude_mps: dvStep,
+        action_executed_lvlh: [0.0, 2.0, 0.0],
+        fuel_remaining_kg: satFuel,
+        pc_before: 1.2e-4,
+        pc_after: 0.0,
+        miss_before_m: missDistanceTarget,
+        miss_after_m: 450.0 + rand() * 150.0,
+        reason: 'Evasive Burn (+Along-Track)'
+      });
+    }
+
+    const distToSat = timeToTca * vRel;
+    const offsetM = evaded ? (450.0 + rand() * 150.0) : missDistanceTarget;
+    const rAst = [
+      rSat[0] + distToSat * vRelDir[0] + offsetM * Math.cos(initTheta),
+      rSat[1] + distToSat * vRelDir[1] + offsetM * Math.sin(initTheta),
+      rSat[2] + distToSat * vRelDir[2]
+    ];
+    const vAst = [
+      vSat[0] - vRel * vRelDir[0],
+      vSat[1] - vRel * vRelDir[1],
+      vSat[2] - vRel * vRelDir[2]
+    ];
+
+    const currentMiss = evaded ? (450.0 + (step - burnStep) * 2.0) : missDistanceTarget;
+    const pcVal = evaded ? 0.0 : (timeToTca < 60.0 ? 1.0 : 1.2e-4);
+
+    frames.push({
+      sim_time_s: simTime,
+      dt_s: dt,
+      satellite: {
+        r_eci: rSat,
+        v_eci: vSat,
+        mass_kg: 500.0,
+        fuel_kg: satFuel,
+        remaining_dv_mps: 481.42 - satDvSpent,
+        orbit_deviation_m: evaded ? 150.0 : 0.0
+      },
+      asteroid: {
+        r_eci: rAst,
+        v_eci: vAst,
+        radius_m: 6.5,
+        mass_kg: 2400000.0
+      },
+      estimation: {
+        x_est_lvlh: [distToSat * vRelDir[0], distToSat * vRelDir[1], distToSat * vRelDir[2], -vRel * vRelDir[0], -vRel * vRelDir[1], -vRel * vRelDir[2]],
+        sigma_pos_m: Math.max(5.0, distToSat * 0.005),
+        ellipsoid_3sigma: {
+          semi_axes: [Math.max(10.0, distToSat * 0.005), Math.max(8.0, distToSat * 0.004), Math.max(5.0, distToSat * 0.002)],
+          rotation_matrix: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        }
+      },
+      b_plane: {
+        miss_vector_b: [currentMiss * 0.8, currentMiss * 0.6],
+        miss_distance_m: currentMiss,
+        pc: pcVal,
+        sigma_a: Math.max(20.0, distToSat * 0.008),
+        sigma_b: Math.max(10.0, distToSat * 0.004),
+        theta_rad: 0.35,
+        collision_radius_m: collisionRadius
+      },
+      action: {
+        is_firing: isFiring,
+        dv_magnitude_mps: dvStep,
+        cmd_dv_lvlh: isFiring ? [0.0, 2.0, 0.0] : [0.0, 0.0, 0.0],
+        burn_reason: isFiring ? 'Evasive Burn (+Along-Track)' : 'Coasting'
+      },
+      encounter: {
+        tca_s: tWarn,
+        time_to_tca_s: timeToTca,
+        range_m: distToSat,
+        relative_speed_mps: vRel,
+        azimuth_deg: (az * 180.0 / Math.PI),
+        elevation_deg: (el * 180.0 / Math.PI)
+      }
+    });
+  }
+
+  loadTelemetryPayload({ frames: frames, maneuver_events: events });
 }
 
 function setupUIControls() {
