@@ -8,7 +8,7 @@
 
 // Global State
 let scene, camera, renderer, controls;
-let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh;
+let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowMesh;
 let satPastLine, satPredLine, astPastLine, astPredLine, tcaMarker;
 let maneuverMarkerGroup;
 let telemetryFrames = [];
@@ -66,6 +66,18 @@ function init() {
 
   // Spacecraft Model
   createSpacecraft();
+
+  // Dynamic 3D Thrust Vector Arrow (points in direction of acceleration Delta-v)
+  thrustArrowMesh = new THREE.ArrowHelper(
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(0, 0, 0),
+    4.0,
+    0x38bdf8,
+    1.2,
+    0.8
+  );
+  thrustArrowMesh.visible = false;
+  scene.add(thrustArrowMesh);
 
   // Asteroid Model
   createAsteroid();
@@ -160,18 +172,16 @@ function createSpacecraft() {
   panelMesh.position.set(0, 0, 0);
   satGroup.add(panelMesh);
 
-  // Thruster Plume Nozzle & Dynamic Flash Cone
-  const plumeGeo = new THREE.ConeGeometry(0.8, 2.5, 16);
+  // Thruster Plume Dynamic Flash Cone in scene (dynamically oriented to burn vector)
+  const plumeGeo = new THREE.ConeGeometry(0.8, 3.0, 16);
   const plumeMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
     opacity: 0.0,
-    wireframe: true,
+    wireframe: false,
   });
   plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
-  plumeMesh.rotation.x = Math.PI / 2;
-  plumeMesh.position.set(0, 0, -1.8);
-  satGroup.add(plumeMesh);
+  scene.add(plumeMesh);
 
   scene.add(satGroup);
 }
@@ -478,17 +488,41 @@ function updateSimulationFrame() {
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
-  // 4. Thruster Burn Visualization
+  // 4. Dynamic 3D Thruster Burn & Vector Visualization
   const isFiring = frame.action.is_firing;
   const banner = document.getElementById('maneuver-banner');
   if (isFiring) {
-    plumeMesh.material.opacity = 0.95;
-    plumeMesh.scale.set(1.8, 1.8, 1.8);
     if (banner) banner.style.display = 'block';
+
+    // Extract exact 3D thrust direction in ECI
+    let tDir = new THREE.Vector3(0, 1, 0);
+    if (frame.action.thrust_dir_eci && (Math.abs(frame.action.thrust_dir_eci[0]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[1]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[2]) > 1e-4)) {
+      tDir.set(frame.action.thrust_dir_eci[0], frame.action.thrust_dir_eci[1], frame.action.thrust_dir_eci[2]).normalize();
+    } else if (frame.satellite.v_eci) {
+      tDir.set(frame.satellite.v_eci[0], frame.satellite.v_eci[1], frame.satellite.v_eci[2]).normalize();
+    }
+
+    // 1. Point thrust vector arrow in direction of commanded satellite acceleration
+    if (thrustArrowMesh) {
+      thrustArrowMesh.visible = true;
+      thrustArrowMesh.position.set(satX, satY, satZ);
+      thrustArrowMesh.setDirection(tDir);
+      thrustArrowMesh.setLength(Math.max(3.0, Math.min(8.0, frame.action.dv_magnitude_mps * 3.5)));
+    }
+
+    // 2. Orient exhaust plume in opposite direction (Newton's 3rd Law: exhaust shoots backward)
+    if (plumeMesh) {
+      plumeMesh.material.opacity = 0.95;
+      const plumePos = new THREE.Vector3(satX - tDir.x * 2.0, satY - tDir.y * 2.0, satZ - tDir.z * 2.0);
+      plumeMesh.position.copy(plumePos);
+      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 6.0, satY - tDir.y * 6.0, satZ - tDir.z * 6.0);
+      plumeMesh.lookAt(exhaustTarget);
+      plumeMesh.rotateX(Math.PI / 2);
+    }
   } else {
-    plumeMesh.material.opacity = 0.0;
-    plumeMesh.scale.set(1.0, 1.0, 1.0);
     if (banner) banner.style.display = 'none';
+    if (thrustArrowMesh) thrustArrowMesh.visible = false;
+    if (plumeMesh) plumeMesh.material.opacity = 0.0;
   }
 
   // 5. Update Orbit Trails
