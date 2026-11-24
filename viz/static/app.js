@@ -33,9 +33,9 @@ const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
  */
 function createVolumetricArrow(options = {}) {
   const color = options.color || 0x00f0ff;
-  const shaftRadius = options.shaftRadius || 0.045; // sleek slender line
-  const coneRadius = options.coneRadius || 0.16;
-  const coneHeight = options.coneHeight || 0.65;
+  const shaftRadius = options.shaftRadius || 0.025; // sleek slender line
+  const coneRadius = options.coneRadius || 0.09;
+  const coneHeight = options.coneHeight || 0.30;
 
   const group = new THREE.Group();
 
@@ -168,9 +168,9 @@ function init() {
   // Dynamic Sleek Line Acceleration Vector Arrow (length depicts burn value)
   accelArrowGroup = createVolumetricArrow({
     color: 0x00f0ff,
-    shaftRadius: 0.045,
-    coneRadius: 0.16,
-    coneHeight: 0.65,
+    shaftRadius: 0.025,
+    coneRadius: 0.09,
+    coneHeight: 0.30,
   });
   accelArrowGroup.visible = false;
   scene.add(accelArrowGroup);
@@ -248,8 +248,8 @@ function createEarth() {
 function createSpacecraft() {
   satGroup = new THREE.Group();
 
-  // Satellite Bus (Cuboid 2m x 2m x 3m -> scaled for visibility)
-  const busGeo = new THREE.BoxGeometry(1.5, 1.5, 2.0);
+  // Satellite Bus (Cuboid -> cleanly proportioned)
+  const busGeo = new THREE.BoxGeometry(0.8, 0.8, 1.2);
   const busMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     metalness: 0.8,
@@ -258,8 +258,8 @@ function createSpacecraft() {
   const busMesh = new THREE.Mesh(busGeo, busMat);
   satGroup.add(busMesh);
 
-  // Solar Panels (Gold/Blue photovoltaic arrays)
-  const panelGeo = new THREE.BoxGeometry(6.0, 0.08, 1.2);
+  // Solar Panels (Gold/Blue photovoltaic arrays, 2.4 span)
+  const panelGeo = new THREE.BoxGeometry(2.4, 0.04, 0.6);
   const panelMat = new THREE.MeshStandardMaterial({
     color: 0x0284c7,
     metalness: 0.9,
@@ -270,7 +270,7 @@ function createSpacecraft() {
   satGroup.add(panelMesh);
 
   // Thruster Plume Dynamic Flash Cone in scene (dynamically oriented to burn vector)
-  const plumeGeo = new THREE.ConeGeometry(0.8, 3.0, 16);
+  const plumeGeo = new THREE.ConeGeometry(0.25, 1.0, 16);
   const plumeMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -284,46 +284,14 @@ function createSpacecraft() {
 }
 
 /**
- * Procedurally generates an irregular, non-spherical rocky asteroid geometry with craters,
- * rock ridges, and triaxial aspect ratio elongation.
+ * Creates the space debris sphere mesh.
  */
-function generateAsteroidGeometry(baseRadius = 1.2, seed = 42) {
-  const geo = new THREE.DodecahedronGeometry(baseRadius, 2);
-  const pos = geo.attributes.position;
-
-  let s = Math.abs(seed || 42) * 1000 + 49297;
-  function rand() {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280.0;
-  }
-
-  // Triaxial aspect ratios: realistic elongated asteroid / space debris fragment (a x b x c)
-  const aX = 0.85 + rand() * 0.45;
-  const aY = 0.70 + rand() * 0.40;
-  const aZ = 0.65 + rand() * 0.45;
-
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    // Perturb vertices with high-frequency rocky noise (+/- 28%)
-    const noise = 1.0 + (rand() - 0.5) * 0.38;
-    v.x *= aX * noise;
-    v.y *= aY * noise;
-    v.z *= aZ * noise;
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-
-  geo.computeVertexNormals();
-  return geo;
-}
-
 function createAsteroid() {
-  const astGeo = generateAsteroidGeometry(1.2, 42);
+  const astGeo = new THREE.SphereGeometry(0.5, 32, 32);
   const astMat = new THREE.MeshStandardMaterial({
-    color: 0xc2782b,
-    roughness: 0.92,
-    metalness: 0.18,
-    flatShading: true,
+    color: 0x94a3b8,
+    roughness: 0.65,
+    metalness: 0.35,
   });
   asteroidMesh = new THREE.Mesh(astGeo, astMat);
   scene.add(asteroidMesh);
@@ -332,13 +300,12 @@ function createAsteroid() {
 function rebuildAsteroidMesh(seed, radiusM) {
   if (!asteroidMesh) return;
   if (asteroidMesh.geometry) asteroidMesh.geometry.dispose();
-  asteroidMesh.geometry = generateAsteroidGeometry(1.2, seed);
+  asteroidMesh.geometry = new THREE.SphereGeometry(0.5, 32, 32);
 
-  // Maximum visual size is the current size (1.2 base radius when physical radius = 15.0m)
-  // Smaller asteroids / debris scale down proportionally
+  // Visual scale proportional to physical debris radius (max 15.0m)
   const maxRadiusM = 15.0;
   const rM = (radiusM && radiusM > 0) ? radiusM : 6.5;
-  const visualScale = Math.max(0.18, Math.min(1.0, rM / maxRadiusM));
+  const visualScale = Math.max(0.3, Math.min(1.0, rM / maxRadiusM));
   asteroidMesh.scale.set(visualScale, visualScale, visualScale);
 }
 
@@ -553,7 +520,7 @@ function updateManeuverMarkers(events) {
       });
       markerArrow.position.set(x, y, z);
       // Vector length directly depicts burn magnitude (Delta-V)
-      const arrowLen = Math.max(0.8, evt.dv_mps * 5.0);
+      const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + evt.dv_mps * 1.4));
       markerArrow.setVector(dir, arrowLen);
       markerArrow.setOpacity(0.9);
       maneuverMarkerGroup.add(markerArrow);
@@ -663,24 +630,21 @@ function updateSimulationFrame() {
     satGroup.lookAt(satX + satVel[0], satY + satVel[1], satZ + satVel[2]);
   }
 
-  // 2. Asteroid Position & Tumbling Rotation
-  const astPos = frame.asteroid.r_eci;
-  const astX = astPos[0] * SCALE_COSMIC;
-  const astY = astPos[1] * SCALE_COSMIC;
-  const astZ = astPos[2] * SCALE_COSMIC;
+  // 2. Asteroid Position & Distance Scaling
+  const astVis = getAsteroidVisualPosition(frame);
+  const astX = astVis.x;
+  const astY = astVis.y;
+  const astZ = astVis.z;
   asteroidMesh.position.set(astX, astY, astZ);
-  asteroidMesh.rotation.x += 0.006;
-  asteroidMesh.rotation.y += 0.010;
-  asteroidMesh.rotation.z += 0.004;
+  asteroidMesh.rotation.y += 0.008;
 
-  // 3. 3-Sigma Covariance Ellipsoid
+  // 3. 3-Sigma Covariance Ellipsoid (scales smoothly around debris sphere)
   const ellData = frame.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
     covEllipsoidMesh.position.set(astX, astY, astZ);
-    // Scale semi-axes (in cosmic scale, magnified 8x for visual clarity)
-    const sx = Math.max(0.5, ellData.semi_axes[0] * SCALE_COSMIC * 8.0);
-    const sy = Math.max(0.5, ellData.semi_axes[1] * SCALE_COSMIC * 8.0);
-    const sz = Math.max(0.5, ellData.semi_axes[2] * SCALE_COSMIC * 8.0);
+    const sx = Math.max(0.6, Math.min(3.5, ellData.semi_axes[0] * 0.04));
+    const sy = Math.max(0.6, Math.min(3.5, ellData.semi_axes[1] * 0.04));
+    const sz = Math.max(0.6, Math.min(3.5, ellData.semi_axes[2] * 0.04));
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
@@ -730,11 +694,11 @@ function updateSimulationFrame() {
     }
 
     // 1. Orient and position 3D Sleek Line Acceleration Arrow directly outward from satellite
-    // Length directly depicts the burn value (Delta-V magnitude in m/s)
+    // Length directly depicts the burn value (Delta-V magnitude in m/s, cleanly proportioned)
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
       const burnVal = frame.action.dv_magnitude_mps || 0.0;
-      const arrowLen = Math.max(0.8, burnVal * 5.0);
+      const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + burnVal * 1.4));
       accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
@@ -742,9 +706,9 @@ function updateSimulationFrame() {
     // 2. Orient exhaust plume in opposite direction (Newton's 3rd Law: exhaust shoots backward)
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
-      const plumePos = new THREE.Vector3(satX - tDir.x * 2.0, satY - tDir.y * 2.0, satZ - tDir.z * 2.0);
+      const plumePos = new THREE.Vector3(satX - tDir.x * 0.8, satY - tDir.y * 0.8, satZ - tDir.z * 0.8);
       plumeMesh.position.copy(plumePos);
-      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 6.0, satY - tDir.y * 6.0, satZ - tDir.z * 6.0);
+      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 2.5, satY - tDir.y * 2.5, satZ - tDir.z * 2.5);
       plumeMesh.lookAt(exhaustTarget);
       plumeMesh.rotateX(Math.PI / 2);
     }
@@ -757,7 +721,7 @@ function updateSimulationFrame() {
       // Keep pointing along the last executed burn vector anchored to current satellite position
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.8, lastBurnInfo.dv * 5.0);
+        const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + lastBurnInfo.dv * 1.4));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
       }
@@ -766,7 +730,7 @@ function updateSimulationFrame() {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.8, lastBurnInfo.dv * 5.0);
+        const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + lastBurnInfo.dv * 1.4));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
       }
@@ -791,6 +755,47 @@ function updateSimulationFrame() {
   // Frame advancement is handled in animate() synchronized to wall-clock time
 }
 
+/**
+ * Resolves the 3D visual position of the debris sphere in the scene.
+ * In orbital macro-scale (100km per unit), a 1.2km avoidance dodge (0.012 units) would cause
+ * the visible spacecraft and asteroid meshes to artificially penetrate and overlap.
+ * This physically honest projection scales encounter clearance against the true hard-body keep-out
+ * boundary (15m = visual contact, >15m = clear visible miss, <15m = visual crash),
+ * while preserving 100% of the true 3D line-of-sight unit vector direction in ECI.
+ */
+function getAsteroidVisualPosition(frame) {
+  const satPos = frame.satellite.r_eci;
+  const satX = satPos[0] * SCALE_COSMIC;
+  const satY = satPos[1] * SCALE_COSMIC;
+  const satZ = satPos[2] * SCALE_COSMIC;
+
+  const astPos = frame.asteroid.r_eci;
+  const dx = astPos[0] - satPos[0];
+  const dy = astPos[1] - satPos[1];
+  const dz = astPos[2] - satPos[2];
+  const physicalDistM = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+  const hardRadiusM = (frame.b_plane && frame.b_plane.hard_body_radius_m > 0)
+    ? frame.b_plane.hard_body_radius_m
+    : (2.0 + (frame.asteroid ? (frame.asteroid.radius_m || 6.5) : 6.5));
+
+  // Combined visual collision radius: satellite half-span (1.2) + debris sphere radius (0.5) = 1.7 units
+  const visualCollisionRadius = 1.7;
+
+  if (physicalDistM > 1e-4) {
+    const dirX = dx / physicalDistM;
+    const dirY = dy / physicalDistM;
+    const dirZ = dz / physicalDistM;
+
+    // Smooth power-law scaling anchored to physical collision radius
+    const ratio = Math.max(0.02, physicalDistM / hardRadiusM);
+    const visualDist = visualCollisionRadius * Math.pow(ratio, 0.45);
+
+    return new THREE.Vector3(satX + dirX * visualDist, satY + dirY * visualDist, satZ + dirZ * visualDist);
+  }
+  return new THREE.Vector3(satX, satY, satZ);
+}
+
 function updateTrails(idx) {
   const satPts = [];
   const astPts = [];
@@ -799,7 +804,7 @@ function updateTrails(idx) {
   for (let i = startIdx; i <= idx; i++) {
     const f = telemetryFrames[i];
     satPts.push(new THREE.Vector3(f.satellite.r_eci[0] * SCALE_COSMIC, f.satellite.r_eci[1] * SCALE_COSMIC, f.satellite.r_eci[2] * SCALE_COSMIC));
-    astPts.push(new THREE.Vector3(f.asteroid.r_eci[0] * SCALE_COSMIC, f.asteroid.r_eci[1] * SCALE_COSMIC, f.asteroid.r_eci[2] * SCALE_COSMIC));
+    astPts.push(getAsteroidVisualPosition(f));
   }
 
   satPastLine.geometry.setFromPoints(satPts);
