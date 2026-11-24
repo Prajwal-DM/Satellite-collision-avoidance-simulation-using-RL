@@ -33,9 +33,9 @@ const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
  */
 function createVolumetricArrow(options = {}) {
   const color = options.color || 0x00f0ff;
-  const shaftRadius = options.shaftRadius || 0.025; // sleek slender line
-  const coneRadius = options.coneRadius || 0.09;
-  const coneHeight = options.coneHeight || 0.30;
+  const shaftRadius = options.shaftRadius || 0.016; // sleek line, just slightly thicker than trajectory line
+  const coneRadius = options.coneRadius || 0.055;
+  const coneHeight = options.coneHeight || 0.20;
 
   const group = new THREE.Group();
 
@@ -168,9 +168,9 @@ function init() {
   // Dynamic Sleek Line Acceleration Vector Arrow (length depicts burn value)
   accelArrowGroup = createVolumetricArrow({
     color: 0x00f0ff,
-    shaftRadius: 0.025,
-    coneRadius: 0.09,
-    coneHeight: 0.30,
+    shaftRadius: 0.016,
+    coneRadius: 0.055,
+    coneHeight: 0.20,
   });
   accelArrowGroup.visible = false;
   scene.add(accelArrowGroup);
@@ -270,7 +270,7 @@ function createSpacecraft() {
   satGroup.add(panelMesh);
 
   // Thruster Plume Dynamic Flash Cone in scene (dynamically oriented to burn vector)
-  const plumeGeo = new THREE.ConeGeometry(0.25, 1.0, 16);
+  const plumeGeo = new THREE.ConeGeometry(0.08, 0.45, 12);
   const plumeMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -501,28 +501,28 @@ function updateManeuverMarkers(events) {
     const y = loc[1] * SCALE_COSMIC;
     const z = loc[2] * SCALE_COSMIC;
 
-    // Glowing diamond marker at burn location
-    const geo = new THREE.OctahedronGeometry(1.0, 0);
-    const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: false });
+    // Sleek glowing burn node on trajectory (slightly thicker than the trajectory line, never hiding the satellite)
+    const geo = new THREE.SphereGeometry(0.04, 12, 12);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const marker = new THREE.Mesh(geo, mat);
     marker.position.set(x, y, z);
     maneuverMarkerGroup.add(marker);
 
-    // Sleek line-style acceleration vector arrow anchored along orbit path (length depicts burn value)
+    // Sleek line-style acceleration vector tick (slender line, slightly thicker than trajectory line)
     const dir = new THREE.Vector3(evt.thrust_dir_eci[0], evt.thrust_dir_eci[1], evt.thrust_dir_eci[2]);
     if (dir.lengthSq() > 1e-4) {
       dir.normalize();
       const markerArrow = createVolumetricArrow({
         color: 0x00f0ff,
-        shaftRadius: 0.045,
-        coneRadius: 0.16,
-        coneHeight: 0.65,
+        shaftRadius: 0.016,
+        coneRadius: 0.055,
+        coneHeight: 0.20,
       });
       markerArrow.position.set(x, y, z);
-      // Vector length directly depicts burn magnitude (Delta-V)
-      const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + evt.dv_mps * 1.4));
+      // Compact length proportional to Delta-V
+      const arrowLen = Math.max(0.4, Math.min(1.5, 0.3 + evt.dv_mps * 0.7));
       markerArrow.setVector(dir, arrowLen);
-      markerArrow.setOpacity(0.9);
+      markerArrow.setOpacity(0.8);
       maneuverMarkerGroup.add(markerArrow);
     }
   });
@@ -694,11 +694,11 @@ function updateSimulationFrame() {
     }
 
     // 1. Orient and position 3D Sleek Line Acceleration Arrow directly outward from satellite
-    // Length directly depicts the burn value (Delta-V magnitude in m/s, cleanly proportioned)
+    // Length directly depicts the burn value (slender line, slightly thicker than trajectory line)
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
       const burnVal = frame.action.dv_magnitude_mps || 0.0;
-      const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + burnVal * 1.4));
+      const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + burnVal * 0.9));
       accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
@@ -706,9 +706,9 @@ function updateSimulationFrame() {
     // 2. Orient exhaust plume in opposite direction (Newton's 3rd Law: exhaust shoots backward)
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
-      const plumePos = new THREE.Vector3(satX - tDir.x * 0.8, satY - tDir.y * 0.8, satZ - tDir.z * 0.8);
+      const plumePos = new THREE.Vector3(satX - tDir.x * 0.65, satY - tDir.y * 0.65, satZ - tDir.z * 0.65);
       plumeMesh.position.copy(plumePos);
-      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 2.5, satY - tDir.y * 2.5, satZ - tDir.z * 2.5);
+      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 1.5, satY - tDir.y * 1.5, satZ - tDir.z * 1.5);
       plumeMesh.lookAt(exhaustTarget);
       plumeMesh.rotateX(Math.PI / 2);
     }
@@ -721,7 +721,7 @@ function updateSimulationFrame() {
       // Keep pointing along the last executed burn vector anchored to current satellite position
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + lastBurnInfo.dv * 1.4));
+        const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + lastBurnInfo.dv * 0.9));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
       }
@@ -730,7 +730,7 @@ function updateSimulationFrame() {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.6, Math.min(2.8, 0.5 + lastBurnInfo.dv * 1.4));
+        const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + lastBurnInfo.dv * 0.9));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
       }
