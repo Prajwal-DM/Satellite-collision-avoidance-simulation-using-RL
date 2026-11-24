@@ -24,6 +24,45 @@ from physics.constants import MU_EARTH, R_EARTH
 from physics.frames import b_plane_basis
 from physics.system_propagator import SystemPropagator
 from physics.integrators import integrate_orbit_adaptive
+from sensing.collision_prob import collision_probability_foster
+
+
+def calibrate_conjunction_miss_distance(
+    pc_target: str,
+    hard_radius_m: float,
+    rng: np.random.Generator,
+) -> Tuple[float, float]:
+    """
+    Calibrates B-plane miss distance and reference tracking uncertainty
+    to yield collision probability (Pc) in the user's requested target range.
+    """
+    R_A = float(hard_radius_m)
+    sigma = R_A * 0.85
+    cov = np.diag([sigma**2, sigma**2])
+
+    if pc_target == "10-20":
+        target_pc = float(rng.uniform(0.10, 0.20))
+    elif pc_target == "20-30":
+        target_pc = float(rng.uniform(0.20, 0.30))
+    elif pc_target == "30-40":
+        target_pc = float(rng.uniform(0.30, 0.40))
+    elif pc_target == "direct":
+        miss_dist = float(rng.uniform(0.0, 0.35 * R_A))
+        return miss_dist, 0.95
+    else:  # default "10-40" (user recommended range)
+        target_pc = float(rng.uniform(0.12, 0.38))
+
+    # Binary search for miss distance d that yields target_pc
+    d_low, d_high = 0.0, 4.0 * R_A
+    for _ in range(25):
+        d_mid = (d_low + d_high) / 2.0
+        pc = collision_probability_foster(np.array([d_mid, 0.0]), cov, R_A)
+        if pc > target_pc:
+            d_low = d_mid
+        else:
+            d_high = d_mid
+
+    return float(d_mid), float(target_pc)
 
 
 @dataclass
@@ -41,6 +80,8 @@ class ScenarioParameters:
     y0_coupled: np.ndarray  # Coupled 13-state initial vector at t=0
     r_sat_nominal_0: np.ndarray  # Reference nominal satellite position at t=0
     v_sat_nominal_0: np.ndarray  # Reference nominal satellite velocity at t=0
+    target_pc: float = 0.25  # Target collision probability
+    pc_target_mode: str = "10-40"  # User-selected Pc target mode
 
 
 class ScenarioGenerator:
@@ -63,6 +104,7 @@ class ScenarioGenerator:
         propagator: SystemPropagator,
         regime: Optional[str] = None,
         guaranteed_high_risk: bool = True,
+        pc_target: str = "10-40",
         rng: Optional[np.random.Generator] = None,
         t_warn_range: Optional[Tuple[float, float]] = None,
         v_rel_range: Optional[Tuple[float, float]] = None,
@@ -74,6 +116,7 @@ class ScenarioGenerator:
             propagator: SystemPropagator instance with physics configuration
             regime: 'tactical' (close range, lower v_rel) or 'strategic' (high v_rel, long lead time)
             guaranteed_high_risk: If True, impact parameter is inside [0, 1.5 * R_A]
+            pc_target: Target collision probability range: '10-40', '10-20', '20-30', '30-40', or 'direct'
             rng: NumPy random generator
             t_warn_range: Optional (min, max) warning time override [s]
             v_rel_range: Optional (min, max) relative velocity override [m/s]
@@ -115,9 +158,11 @@ class ScenarioGenerator:
         if v_rel_range is not None:
             v_rel_mag = float(rng.uniform(v_rel_range[0], v_rel_range[1]))
         elif chosen_regime == "tactical":
-            v_rel_mag = float(rng.uniform(300.0, 1500.0))  # 0.3 to 1.5 km/s
+            # Realistic space debris in LEO: crossing relative velocities are typically 7.0 to 14.0 km/s (mean ~10.5 km/s)
+            # (e.g. 2009 Cosmos-Iridium collision relative velocity was 11.7 km/s)
+            v_rel_mag = float(rng.uniform(7000.0, 14000.0))
         else:  # strategic
-            v_rel_mag = float(rng.uniform(5000.0, 11000.0))  # 5 to 11 km/s
+            v_rel_mag = float(rng.uniform(9000.0, 15000.0))
 
         # Relative approach velocity direction at TCA
         # Sample azimuth and elevation in satellite encounter sphere
@@ -132,16 +177,23 @@ class ScenarioGenerator:
         ])
         v_rel_tca = v_rel_mag * v_rel_dir
 
-        # 4. Impact Parameter in B-plane at TCA
+        # 4. Impact Parameter in B-plane at TCA based on user-selected collision probability target
         i_B, j_B, k_B = b_plane_basis(v_rel_tca)
 
-        if guaranteed_high_risk:
-            # Cherry-pick direct collision course: miss distance strictly inside hard-body collision sphere (0 to 0.40 * combined_radius)
-            # Guarantees a physical hard-body collision if no action is taken (Pc ~ 1.0)
-            miss_dist = float(rng.uniform(0.0, 0.40 * combined_radius))
+        if pc_target in ("10-40", "10-20", "20-30", "30-40"):
+            miss_dist, target_pc_val = calibrate_conjunction_miss_distance(
+                pc_target=pc_target,
+                hard_radius_m=combined_radius,
+                rng=rng,
+            )
+        elif pc_target == "direct" or guaranteed_high_risk:
+            # Direct impact course (near 100% collision if unmitigated)
+            miss_dist = float(rng.uniform(0.0, 0.35 * combined_radius))
+            target_pc_val = 0.95
         else:
             # Mixed risk distribution (up to 5 times collision radius)
             miss_dist = float(rng.uniform(0.0, 5.0 * combined_radius))
+            target_pc_val = float(np.clip(1.0 - (miss_dist / (5.0 * combined_radius)), 0.001, 0.99))
 
         miss_angle = float(rng.uniform(0.0, 2.0 * np.pi))
         miss_vector_b = miss_dist * (np.cos(miss_angle) * i_B + np.sin(miss_angle) * j_B)
@@ -187,4 +239,6 @@ class ScenarioGenerator:
             y0_coupled=y0_coupled,
             r_sat_nominal_0=r_sat_nominal_0,
             v_sat_nominal_0=v_sat_nominal_0,
+            target_pc=target_pc_val,
+            pc_target_mode=pc_target,
         )

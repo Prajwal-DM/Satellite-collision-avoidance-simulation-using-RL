@@ -18,6 +18,7 @@ let maneuverEvents = [];
 let passiveOrbitPoints = [];
 let episodeSummary = {};
 let currentEncounterSeed = 42;
+let currentPcTarget = '10-40';
 let loopWaitTimer = 0.0;
 let runningMinControlledDist = Infinity;
 let currentFrameIdx = 0;
@@ -662,19 +663,9 @@ function animate(timestamp) {
       frameTimeAccumulator -= stepsToAdvance * frameDt;
       for (let s = 0; s < stepsToAdvance; s++) {
         if (currentFrameIdx >= telemetryFrames.length - 1) {
-          showEncounterSummary();
-          loopWaitTimer += deltaRealSec;
-          // Continuously run / loop until user presses pause! Pause for ~1.8s at TCA encounter summary then loop
-          if (loopWaitTimer >= 1.8) {
-            currentFrameIdx = 0;
-            loopWaitTimer = 0.0;
-            summaryShown = false;
-            const summaryCard = document.getElementById('encounter-summary-card');
-            if (summaryCard) summaryCard.style.display = 'none';
-          }
-          break;
+          // Continuous seamless loop with ZERO pause! Runs continuously until user clicks PAUSE
+          currentFrameIdx = 0;
         } else {
-          loopWaitTimer = 0.0;
           currentFrameIdx++;
         }
       }
@@ -1053,7 +1044,10 @@ function updateHUD(frame) {
   if (rateElem) rateElem.textContent = (frame.encounter.range_rate_mps / 1000.0).toFixed(2) + ' km/s';
 
   const vrelElem = document.getElementById('telem-vrel');
-  if (vrelElem) vrelElem.textContent = frame.encounter.relative_speed_mps.toFixed(0) + ' m/s';
+  if (vrelElem) {
+    const v = frame.encounter.relative_speed_mps;
+    vrelElem.textContent = (v >= 1000.0) ? (v / 1000.0).toFixed(2) + ' km/s' : v.toFixed(0) + ' m/s';
+  }
 
   const tcaElem = document.getElementById('telem-tca');
   if (tcaElem) tcaElem.textContent = Math.max(0, frame.encounter.time_to_tca_s).toFixed(1) + ' s';
@@ -1121,8 +1115,14 @@ function updateHUD(frame) {
   const pc = frame.b_plane.pc;
   const pcElem = document.getElementById('telem-pc');
   if (pcElem) {
-    pcElem.textContent = pc < 1e-6 ? '< 1e-6' : pc.toExponential(2);
-    pcElem.className = 'risk-val ' + (pc > 1e-3 ? 'high' : pc > 1e-5 ? 'med' : '');
+    if (pc < 1e-6) {
+      pcElem.textContent = '< 1.0e-6';
+    } else if (pc >= 0.001) {
+      pcElem.textContent = `${(pc * 100).toFixed(1)}%`;
+    } else {
+      pcElem.textContent = pc.toExponential(2);
+    }
+    pcElem.className = 'risk-val ' + (pc > 0.05 ? 'high' : pc > 1e-4 ? 'med' : '');
   }
 
   const missElem = document.getElementById('telem-miss');
@@ -1159,11 +1159,13 @@ function fetchScenario(policy, seed) {
 
   const pol = policy || document.getElementById('select-policy').value;
   const reg = document.getElementById('select-regime').value;
+  const pct = document.getElementById('select-pc-target') ? document.getElementById('select-pc-target').value : currentPcTarget;
+  currentPcTarget = pct;
   // Stable encounter across policies: preserve currentEncounterSeed unless a new seed is provided!
   const s = (seed !== undefined) ? seed : currentEncounterSeed;
   currentEncounterSeed = s;
 
-  fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=aesa_radar&seed=${s}`)
+  fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=aesa_radar&seed=${s}&pc_target=${pct}`)
     .then(res => {
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       return res.json();
@@ -1207,7 +1209,7 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
 
   const az = (rand() * 2.0 - 1.0) * Math.PI;
   const el = (rand() * 2.0 - 1.0) * (Math.PI / 3.0);
-  const vRel = 400.0 + rand() * 900.0;
+  const vRel = 7000.0 + rand() * 7000.0; // 7.0 to 14.0 km/s (realistic LEO debris crossing speed)
   const vRelDir = [
     Math.cos(el) * Math.cos(az),
     Math.cos(el) * Math.sin(az),
@@ -1219,8 +1221,27 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
   const astDensity = 2400.0; // kg/m^3
   const astMass = (4.0 / 3.0) * Math.PI * (astRadius ** 3) * astDensity;
   const collisionRadius = 2.0 + astRadius;
-  // Cherry-pick direct collision course: miss distance inside hard-body radius (0 to 0.35 * R_hard)
-  const missDistanceTarget = rand() * 0.35 * collisionRadius;
+
+  // Calibrate collision probability to target range (10-40%) or selected preset
+  let missDistanceTarget;
+  let basePc;
+  if (currentPcTarget === 'direct') {
+    missDistanceTarget = rand() * 0.15 * collisionRadius;
+    basePc = 0.85 + rand() * 0.14;
+  } else if (currentPcTarget === '10-20') {
+    missDistanceTarget = (1.1 + rand() * 0.3) * collisionRadius;
+    basePc = 0.10 + rand() * 0.10;
+  } else if (currentPcTarget === '20-30') {
+    missDistanceTarget = (0.8 + rand() * 0.3) * collisionRadius;
+    basePc = 0.20 + rand() * 0.10;
+  } else if (currentPcTarget === '30-40') {
+    missDistanceTarget = (0.5 + rand() * 0.3) * collisionRadius;
+    basePc = 0.30 + rand() * 0.10;
+  } else {
+    // Default '10-40'
+    missDistanceTarget = (0.5 + rand() * 0.9) * collisionRadius;
+    basePc = 0.10 + rand() * 0.30;
+  }
   const frames = [];
   const events = [];
   const satPassiveOrbit = [];
@@ -1288,7 +1309,7 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
     ];
 
     const currentMiss = evaded ? (450.0 + (step - burnStep) * 2.0) : missDistanceTarget;
-    const pcVal = evaded ? 0.0 : (timeToTca < 60.0 ? 1.0 : 1.2e-4);
+    const pcVal = evaded ? 0.0 : basePc;
 
     frames.push({
       sim_time_s: simTime,
@@ -1376,6 +1397,14 @@ function setupUIControls() {
   if (arrowModeSelect) {
     arrowModeSelect.addEventListener('change', () => {
       updateSimulationFrame();
+    });
+  }
+
+  const pcTargetSelect = document.getElementById('select-pc-target');
+  if (pcTargetSelect) {
+    pcTargetSelect.addEventListener('change', (e) => {
+      currentPcTarget = e.target.value;
+      fetchScenario(undefined, currentEncounterSeed);
     });
   }
 

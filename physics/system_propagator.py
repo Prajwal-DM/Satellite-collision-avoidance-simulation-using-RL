@@ -93,8 +93,10 @@ class SystemPropagator:
         self.mu = float(mu)
         self.central_body_radius = float(central_body_radius)
 
-        # Combined collision hard-body radius
-        self.collision_radius_m = self.satellite_radius_m + self.asteroid_radius_m
+    @property
+    def collision_radius_m(self) -> float:
+        """Combined collision hard-body radius (satellite radius + asteroid radius)."""
+        return self.satellite_radius_m + self.asteroid_radius_m
 
     def state_derivatives(
         self,

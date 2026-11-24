@@ -74,6 +74,17 @@
         </select>
       </div>
 
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="telem-label">COLLISION PROB (Pc):</span>
+        <select id="select-pc-target" title="Select target collision probability range">
+          <option value="10-40" selected>10% – 40% (Target)</option>
+          <option value="10-20">10% – 20%</option>
+          <option value="20-30">20% – 30%</option>
+          <option value="30-40">30% – 40%</option>
+          <option value="direct">Direct Hit (&gt;80%)</option>
+        </select>
+      </div>
+
       <span class="badge" id="seed-badge" style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-gold); border-color: rgba(234, 179, 8, 0.4);">SEED: 42</span>
       <button class="btn" id="btn-new-scenario">🔄 NEW ENCOUNTER</button>
     </div>

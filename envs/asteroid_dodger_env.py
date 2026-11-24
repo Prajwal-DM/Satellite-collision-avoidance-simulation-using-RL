@@ -17,7 +17,7 @@ from gymnasium import spaces
 from physics.constants import MU_EARTH, R_EARTH
 from physics.thruster import ThrusterModel
 from physics.system_propagator import SystemPropagator
-from physics.frames import eci_to_lvlh, lvlh_to_eci
+from physics.frames import eci_to_lvlh, lvlh_to_eci, b_plane_basis
 from physics.gravity import point_mass_acceleration
 from physics.relative_motion import cw_propagate
 from scipy.integrate import solve_ivp
@@ -97,6 +97,7 @@ class AsteroidDodgerEnv(gym.Env):
         self._current_step_idx: int = 0
         self._max_steps: int = 150
         self._y_coupled: Optional[np.ndarray] = None
+        self._y_coupled_nominal: Optional[np.ndarray] = None
         self._r_sat_nominal: Optional[np.ndarray] = None
         self._previous_action: np.ndarray = np.zeros(3, dtype=np.float32)
 
@@ -158,6 +159,48 @@ class AsteroidDodgerEnv(gym.Env):
         yf = sol.y[:, -1]
         r_rel_tca, v_rel_tca = eci_to_lvlh(yf[0:3], yf[3:6], yf[6:9], yf[9:12])
         return np.concatenate([r_rel_tca, v_rel_tca])
+
+    def _compute_b_plane_and_pc(self, tau_to_tca: float) -> Tuple[BPlaneEncounterGeometry, float]:
+        """
+        Computes the effective B-plane encounter geometry and Foster collision probability.
+        Accounts for any host satellite evasive displacement deflecting away from the unmitigated encounter line.
+        """
+        combined_radius = self.propagator.collision_radius_m
+        r_dev_eci = self._y_coupled[0:3] - self._r_sat_nominal
+        v_rel_eci = self._y_coupled[10:13] - self._y_coupled[3:6]
+        v_rel_norm = float(np.linalg.norm(v_rel_eci))
+
+        if v_rel_norm > 1e-3:
+            i_B, j_B, k_B = b_plane_basis(v_rel_eci)
+            b_shift = np.array([float(np.dot(r_dev_eci, i_B)), float(np.dot(r_dev_eci, j_B))])
+        else:
+            b_shift = np.zeros(2)
+
+        b_vec_eff = self._b_plane_nominal_vec - b_shift
+        miss_dist_eff = float(np.linalg.norm(b_vec_eff))
+
+        # Covariance standard deviation at encounter
+        sigma_b = combined_radius * 0.85
+        cov_2x2 = np.diag([sigma_b**2, sigma_b**2])
+
+        b_geom = BPlaneEncounterGeometry(
+            tca_seconds=self._tca_target_time,
+            time_to_tca_seconds=tau_to_tca,
+            miss_vector_b=b_vec_eff,
+            miss_distance_m=miss_dist_eff,
+            covariance_2x2=cov_2x2,
+            sigma_semi_major_m=sigma_b,
+            sigma_semi_minor_m=sigma_b,
+            orientation_angle_rad=float(self.scenario_params.miss_angle_rad),
+            relative_speed_mps=v_rel_norm,
+        )
+
+        pc_val = collision_probability_foster(
+            miss_vector_b=b_vec_eff,
+            covariance_2x2=cov_2x2,
+            hard_body_radius_m=combined_radius,
+        )
+        return b_geom, pc_val
 
     def set_curriculum_stage(
         self,
@@ -244,24 +287,33 @@ class AsteroidDodgerEnv(gym.Env):
         # 2. Generate Random Conjunction Scenario
         regime_opt = options.get("regime", self.regime)
         guaranteed_risk = options.get("guaranteed_high_risk", True)
+        pc_target_opt = options.get("pc_target", None)
         t_warn_range = options.get("t_warn_range", self._curriculum_t_warn_range)
         v_rel_range = options.get("v_rel_range", self._curriculum_v_rel_range)
 
         # Extended lead time support ("let the satellite have more time")
         if options.get("extended_warning", False) or regime_opt in ("extended", "strategic_realistic"):
             t_warn_range = t_warn_range or (1200.0, 3600.0)  # 20 to 60 minutes warning
-            v_rel_range = v_rel_range or (300.0, 2000.0)
+            v_rel_range = v_rel_range or (7000.0, 14000.0)
         self.scenario_params = self.scenario_gen.generate(
             propagator=self.propagator,
             regime=regime_opt,
             guaranteed_high_risk=guaranteed_risk,
+            pc_target=pc_target_opt,
             rng=self.np_random,
             t_warn_range=t_warn_range,
             v_rel_range=v_rel_range,
         )
+        self.propagator.asteroid_radius_m = self.scenario_params.asteroid_radius_m
+        self.propagator.asteroid_mass_kg = self.scenario_params.asteroid_mass_kg
 
         self._y_coupled = self.scenario_params.y0_coupled.copy()
-        self._r_sat_nominal = self.scenario_params.r_sat_nominal_0.copy()
+        self._y_coupled_nominal = self.scenario_params.y0_coupled.copy()
+        self._r_sat_nominal = self._y_coupled_nominal[0:3].copy()
+        self._b_plane_nominal_vec = self.scenario_params.miss_distance_target_m * np.array([
+            np.cos(self.scenario_params.miss_angle_rad),
+            np.sin(self.scenario_params.miss_angle_rad),
+        ])
         self._current_sim_time = 0.0
         self._tca_target_time = self.scenario_params.t_warning_s
         self._current_step_idx = 0
@@ -303,33 +355,9 @@ class AsteroidDodgerEnv(gym.Env):
             self.ekf.update(meas_0, truth_state=x_truth_0)
 
         # 4. Propagate Covariance to TCA and Compute Initial B-Plane Miss & Pc
-        tau_to_tca = max(0.0, self._tca_target_time - self._current_sim_time)
-        P_tca = propagate_covariance_to_tca(
-            P_current_6x6=self.ekf.P,
-            tau_to_tca=tau_to_tca,
-            mean_motion_rad_s=chief_n,
-            r_sat_eci=self._y_coupled[0:3],
-            v_sat_eci=self._y_coupled[3:6],
-            x_rel_lvlh=self.ekf.x,
-        )
-
-        # Estimated relative state projected to TCA
-        x_rel_tca_est = self._project_relative_state_to_tca(tau_to_tca, chief_n)
-
         combined_radius = self.propagator.collision_radius_m
-        self._latest_b_plane_geom = project_covariance_to_b_plane(
-            r_rel_lvlh=x_rel_tca_est[0:3],
-            v_rel_lvlh=x_rel_tca_est[3:6],
-            P_pos_3x3=P_tca[0:3, 0:3],
-            tca_seconds=self._tca_target_time,
-            time_to_tca_seconds=tau_to_tca,
-        )
-
-        self._latest_pc = collision_probability_foster(
-            miss_vector_b=self._latest_b_plane_geom.miss_vector_b,
-            covariance_2x2=self._latest_b_plane_geom.covariance_2x2,
-            hard_body_radius_m=combined_radius,
-        )
+        tau_to_tca = max(0.0, self._tca_target_time - self._current_sim_time)
+        self._latest_b_plane_geom, self._latest_pc = self._compute_b_plane_and_pc(tau_to_tca)
 
         self.reward_calc.reset(
             initial_miss_distance_m=self._latest_b_plane_geom.miss_distance_m,
@@ -404,6 +432,18 @@ class AsteroidDodgerEnv(gym.Env):
             rng=self.np_random,
             apply_noise=False,
         )
+        if self._y_coupled_nominal is not None:
+            _, y_nom_next, _ = self.propagator.step(
+                t_current=self._current_sim_time,
+                dt=self.step_dt_s,
+                y_current=self._y_coupled_nominal,
+                commanded_thrust_lvlh=np.zeros(3),
+                rng=self.np_random,
+                apply_noise=False,
+            )
+            self._y_coupled_nominal = y_nom_next
+            self._r_sat_nominal = self._y_coupled_nominal[0:3].copy()
+
         self._current_sim_time = t_next
         self._y_coupled = y_next
 
@@ -453,31 +493,7 @@ class AsteroidDodgerEnv(gym.Env):
 
         # 4. Propagate Covariance to TCA and Evaluate B-Plane Pc
         tau_to_tca = max(0.0, self._tca_target_time - self._current_sim_time)
-        P_tca = propagate_covariance_to_tca(
-            P_current_6x6=self.ekf.P,
-            tau_to_tca=tau_to_tca,
-            mean_motion_rad_s=chief_n,
-            r_sat_eci=self._y_coupled[0:3],
-            v_sat_eci=self._y_coupled[3:6],
-            x_rel_lvlh=self.ekf.x,
-        )
-
-        # Estimated relative state projected to TCA
-        x_rel_tca_est = self._project_relative_state_to_tca(tau_to_tca, chief_n)
-
-        self._latest_b_plane_geom = project_covariance_to_b_plane(
-            r_rel_lvlh=x_rel_tca_est[0:3],
-            v_rel_lvlh=x_rel_tca_est[3:6],
-            P_pos_3x3=P_tca[0:3, 0:3],
-            tca_seconds=self._tca_target_time,
-            time_to_tca_seconds=tau_to_tca,
-        )
-
-        self._latest_pc = collision_probability_foster(
-            miss_vector_b=self._latest_b_plane_geom.miss_vector_b,
-            covariance_2x2=self._latest_b_plane_geom.covariance_2x2,
-            hard_body_radius_m=combined_radius,
-        )
+        self._latest_b_plane_geom, self._latest_pc = self._compute_b_plane_and_pc(tau_to_tca)
 
         # 5. Check Termination Conditions
         actual_distance = self._min_encounter_distance_m

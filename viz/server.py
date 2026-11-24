@@ -139,6 +139,7 @@ def generate_episode_telemetry(
     policy_name: str = "ppo",
     seed: int = 42,
     regime: str = "tactical",
+    pc_target: str = "10-40",
     use_realistic_sensor: bool = True,
     out_filepath: Optional[str] = None,
 ) -> dict:
@@ -157,11 +158,38 @@ def generate_episode_telemetry(
         "regime": regime,
         "use_realistic_sensor": use_realistic_sensor,
         "guaranteed_high_risk": True,
+        "pc_target": pc_target,
         "extended_warning": (regime in ("extended", "strategic_realistic")),
     }
     obs, info = env.reset(seed=seed, options=opts)
     if hasattr(pol, "reset"):
         pol.reset()
+
+    # Record initial state at t = 0
+    logger.record_step(
+        sim_time_s=env._current_sim_time,
+        dt_s=env.step_dt_s,
+        r_sat_eci=env._y_coupled[0:3].copy(),
+        v_sat_eci=env._y_coupled[3:6].copy(),
+        m_sat_kg=float(env._y_coupled[6]),
+        m_fuel_kg=env.thruster.fuel_mass_kg,
+        remaining_dv_mps=env.thruster.remaining_delta_v,
+        r_nominal_eci=env._r_sat_nominal,
+        r_ast_eci=env._y_coupled[7:10].copy(),
+        v_ast_eci=env._y_coupled[10:13].copy(),
+        ast_radius_m=env.scenario_params.asteroid_radius_m,
+        ast_mass_kg=env.scenario_params.asteroid_mass_kg,
+        x_est_lvlh=env.ekf.x,
+        P_est_6x6=env.ekf.P,
+        b_plane_geom=env._latest_b_plane_geom,
+        pc_value=env._latest_pc,
+        tca_s=env._tca_target_time,
+        time_to_tca_s=info.get("time_to_tca_s", env._tca_target_time),
+        action_executed_lvlh=np.zeros(3),
+        dv_magnitude_mps=0.0,
+        is_firing=False,
+        burn_reason="Initial State",
+    )
 
     terminated = False
     truncated = False
@@ -173,11 +201,6 @@ def generate_episode_telemetry(
             action = pol.compute_action(obs, info)
         else:
             action = pol(obs)
-        r_sat = env._y_coupled[0:3].copy()
-        v_sat = env._y_coupled[3:6].copy()
-        m_sat = float(env._y_coupled[6])
-        r_ast = env._y_coupled[7:10].copy()
-        v_ast = env._y_coupled[10:13].copy()
 
         # Step
         obs, reward, terminated, truncated, info = env.step(action)
@@ -188,14 +211,14 @@ def generate_episode_telemetry(
         logger.record_step(
             sim_time_s=env._current_sim_time,
             dt_s=env.step_dt_s,
-            r_sat_eci=r_sat,
-            v_sat_eci=v_sat,
-            m_sat_kg=m_sat,
+            r_sat_eci=env._y_coupled[0:3].copy(),
+            v_sat_eci=env._y_coupled[3:6].copy(),
+            m_sat_kg=float(env._y_coupled[6]),
             m_fuel_kg=env.thruster.fuel_mass_kg,
             remaining_dv_mps=env.thruster.remaining_delta_v,
             r_nominal_eci=env._r_sat_nominal,
-            r_ast_eci=r_ast,
-            v_ast_eci=v_ast,
+            r_ast_eci=env._y_coupled[7:10].copy(),
+            v_ast_eci=env._y_coupled[10:13].copy(),
             ast_radius_m=env.scenario_params.asteroid_radius_m,
             ast_mass_kg=env.scenario_params.asteroid_mass_kg,
             x_est_lvlh=env.ekf.x,
@@ -227,6 +250,8 @@ def generate_episode_telemetry(
         "scenario_seed": seed,
         "policy_name": policy_name,
         "regime": regime,
+        "pc_target": pc_target,
+        "target_pc": float(getattr(env.scenario_params, "target_pc", 0.25)),
         "target_tca_s": float(env._tca_target_time),
         "hard_body_radius_m": float(hard_radius),
         "asteroid_radius_m": float(env.scenario_params.asteroid_radius_m),
@@ -257,6 +282,7 @@ def run_episode(
     policy: str = Query("ppo"),
     seed: Optional[int] = Query(None),
     regime: str = Query("tactical"),
+    pc_target: str = Query("10-40"),
     sensor: str = Query("aesa_radar"),
 ):
     rng_seed = seed if seed is not None else int(np.random.randint(0, 1000000))
@@ -265,6 +291,7 @@ def run_episode(
         policy_name=policy,
         seed=rng_seed,
         regime=regime,
+        pc_target=pc_target,
         use_realistic_sensor=use_realistic,
     )
     return JSONResponse(content=data)
