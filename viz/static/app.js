@@ -283,16 +283,63 @@ function createSpacecraft() {
   scene.add(satGroup);
 }
 
+/**
+ * Procedurally generates an irregular, non-spherical rocky asteroid geometry with craters,
+ * rock ridges, and triaxial aspect ratio elongation.
+ */
+function generateAsteroidGeometry(baseRadius = 1.2, seed = 42) {
+  const geo = new THREE.DodecahedronGeometry(baseRadius, 2);
+  const pos = geo.attributes.position;
+
+  let s = Math.abs(seed || 42) * 1000 + 49297;
+  function rand() {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280.0;
+  }
+
+  // Triaxial aspect ratios: realistic elongated asteroid / space debris fragment (a x b x c)
+  const aX = 0.85 + rand() * 0.45;
+  const aY = 0.70 + rand() * 0.40;
+  const aZ = 0.65 + rand() * 0.45;
+
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    // Perturb vertices with high-frequency rocky noise (+/- 28%)
+    const noise = 1.0 + (rand() - 0.5) * 0.38;
+    v.x *= aX * noise;
+    v.y *= aY * noise;
+    v.z *= aZ * noise;
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createAsteroid() {
-  // Irregular asteroid geometry
-  const astGeo = new THREE.DodecahedronGeometry(1.2, 1);
+  const astGeo = generateAsteroidGeometry(1.2, 42);
   const astMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
-    roughness: 0.9,
-    metalness: 0.1,
+    color: 0xc2782b,
+    roughness: 0.92,
+    metalness: 0.18,
+    flatShading: true,
   });
   asteroidMesh = new THREE.Mesh(astGeo, astMat);
   scene.add(asteroidMesh);
+}
+
+function rebuildAsteroidMesh(seed, radiusM) {
+  if (!asteroidMesh) return;
+  if (asteroidMesh.geometry) asteroidMesh.geometry.dispose();
+  asteroidMesh.geometry = generateAsteroidGeometry(1.2, seed);
+
+  // Maximum visual size is the current size (1.2 base radius when physical radius = 15.0m)
+  // Smaller asteroids / debris scale down proportionally
+  const maxRadiusM = 15.0;
+  const rM = (radiusM && radiusM > 0) ? radiusM : 6.5;
+  const visualScale = Math.max(0.18, Math.min(1.0, rM / maxRadiusM));
+  asteroidMesh.scale.set(visualScale, visualScale, visualScale);
 }
 
 function createCovarianceEllipsoid() {
@@ -360,6 +407,12 @@ function loadTelemetryPayload(data) {
     // Clear old past trajectory trails
     if (satPastLine && satPastLine.geometry) satPastLine.geometry.setFromPoints([]);
     if (astPastLine && astPastLine.geometry) astPastLine.geometry.setFromPoints([]);
+
+    // Rebuild randomized irregular asteroid geometry and scale with current encounter's radius
+    const initialFrame = telemetryFrames[0];
+    const astRadiusM = (initialFrame && initialFrame.asteroid && initialFrame.asteroid.radius_m) ? initialFrame.asteroid.radius_m : 6.5;
+    const randomSeed = Math.floor(Math.abs(initialFrame.asteroid.r_eci[0] + initialFrame.asteroid.r_eci[1])) % 100000;
+    rebuildAsteroidMesh(randomSeed, astRadiusM);
 
     // Update Action Timeline Table
     renderManeuverTable(maneuverEvents);
@@ -610,12 +663,15 @@ function updateSimulationFrame() {
     satGroup.lookAt(satX + satVel[0], satY + satVel[1], satZ + satVel[2]);
   }
 
-  // 2. Asteroid Position
+  // 2. Asteroid Position & Tumbling Rotation
   const astPos = frame.asteroid.r_eci;
   const astX = astPos[0] * SCALE_COSMIC;
   const astY = astPos[1] * SCALE_COSMIC;
   const astZ = astPos[2] * SCALE_COSMIC;
   asteroidMesh.position.set(astX, astY, astZ);
+  asteroidMesh.rotation.x += 0.006;
+  asteroidMesh.rotation.y += 0.010;
+  asteroidMesh.rotation.z += 0.004;
 
   // 3. 3-Sigma Covariance Ellipsoid
   const ellData = frame.estimation.ellipsoid_3sigma;
@@ -931,6 +987,12 @@ function updateHUD(frame) {
   const devElem = document.getElementById('telem-orbit-dev');
   if (devElem) devElem.textContent = frame.satellite.orbit_deviation_m.toFixed(1) + ' m';
 
+  const astSizeElem = document.getElementById('telem-ast-size');
+  if (astSizeElem && frame.asteroid && frame.asteroid.radius_m) {
+    const dia = frame.asteroid.radius_m * 2.0;
+    astSizeElem.textContent = `Ø ${dia.toFixed(1)} m`;
+  }
+
   // Action & Acceleration readouts
   const dt = (frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
   const accelElem = document.getElementById('telem-accel');
@@ -1049,7 +1111,11 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
     Math.sin(el)
   ];
 
-  const collisionRadius = 7.0;
+  const maxAsteroidRadius = 15.0; // Maximum asteroid radius (current size)
+  const astRadius = 1.0 + rand() * (maxAsteroidRadius - 1.0); // Randomized radius from 1m to 15m
+  const astDensity = 2400.0; // kg/m^3
+  const astMass = (4.0 / 3.0) * Math.PI * (astRadius ** 3) * astDensity;
+  const collisionRadius = 2.0 + astRadius;
   const missDistanceTarget = rand() * 1.5 * collisionRadius;
   const frames = [];
   const events = [];
@@ -1130,8 +1196,8 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
       asteroid: {
         r_eci: rAst,
         v_eci: vAst,
-        radius_m: 6.5,
-        mass_kg: 2400000.0
+        radius_m: astRadius,
+        mass_kg: astMass
       },
       estimation: {
         x_est_lvlh: [distToSat * vRelDir[0], distToSat * vRelDir[1], distToSat * vRelDir[2], -vRel * vRelDir[0], -vRel * vRelDir[1], -vRel * vRelDir[2]],
