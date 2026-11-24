@@ -17,6 +17,8 @@ let currentFrameIdx = 0;
 let isPlaying = true;
 let playbackSpeed = 1.0;
 let cameraMode = 'chase';
+let prevCameraTarget = null;
+let shouldResetCamera = true;
 let summaryShown = false;
 
 // Scale factors: 1 unit = 100 km for celestial scene, 1 unit = 1 m for close encounter
@@ -234,6 +236,8 @@ function loadTelemetryPayload(data) {
     maneuverEvents = data.maneuver_events || [];
     currentFrameIdx = 0;
     summaryShown = false;
+    shouldResetCamera = true;
+    prevCameraTarget = null;
 
     const summaryCard = document.getElementById('encounter-summary-card');
     if (summaryCard) summaryCard.style.display = 'none';
@@ -505,26 +509,61 @@ function updateTrails(idx) {
   astPastLine.geometry.setFromPoints(astPts);
 }
 
-function updateCamera(satX, satY, satZ, astX, astY, astZ) {
+function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
   if (cameraMode === 'chase') {
-    camera.position.set(satX + 8, satY + 6, satZ + 12);
     controls.target.set(satX, satY, satZ);
+    camera.position.set(satX + 8, satY + 6, satZ + 12);
   } else if (cameraMode === 'encounter') {
     const midX = (satX + astX) / 2.0;
     const midY = (satY + astY) / 2.0;
     const midZ = (satZ + astZ) / 2.0;
-    camera.position.set(midX + 15, midY + 10, midZ + 20);
     controls.target.set(midX, midY, midZ);
+    camera.position.set(midX + 15, midY + 10, midZ + 20);
   } else if (cameraMode === 'orbit') {
-    camera.position.set(0, 120, 220);
     controls.target.set(0, 0, 0);
+    camera.position.set(0, 120, 220);
   } else if (cameraMode === 'bplane') {
     const dx = satX - astX;
     const dy = satY - astY;
     const dz = satZ - astZ;
     const dist = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1.0;
-    camera.position.set(satX - (dx/dist)*16, satY - (dy/dist)*16 + 5, satZ - (dz/dist)*16);
     controls.target.set(satX, satY, satZ);
+    camera.position.set(satX - (dx/dist)*16, satY - (dy/dist)*16 + 5, satZ - (dz/dist)*16);
+  }
+  controls.update();
+  prevCameraTarget = controls.target.clone();
+  shouldResetCamera = false;
+}
+
+function updateCamera(satX, satY, satZ, astX, astY, astZ) {
+  if (shouldResetCamera || !prevCameraTarget) {
+    resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ);
+    return;
+  }
+
+  if (cameraMode === 'chase' || cameraMode === 'bplane') {
+    // Smoothly shift camera position and target by the satellite's translation delta
+    // This strictly preserves the user's manual orbital rotation, pitch, and zoom distance!
+    const newTarget = new THREE.Vector3(satX, satY, satZ);
+    const delta = newTarget.clone().sub(prevCameraTarget);
+    camera.position.add(delta);
+    controls.target.copy(newTarget);
+    prevCameraTarget.copy(newTarget);
+  } else if (cameraMode === 'encounter') {
+    // Follow midpoint between satellite and asteroid smoothly without resetting user angle
+    const midX = (satX + astX) / 2.0;
+    const midY = (satY + astY) / 2.0;
+    const midZ = (satZ + astZ) / 2.0;
+    const newTarget = new THREE.Vector3(midX, midY, midZ);
+    const delta = newTarget.clone().sub(prevCameraTarget);
+    camera.position.add(delta);
+    controls.target.copy(newTarget);
+    prevCameraTarget.copy(newTarget);
+  } else if (cameraMode === 'orbit') {
+    // In free orbit mode, the target remains anchored at Earth center (0, 0, 0).
+    // The user has 100% stable, persistent control to rotate around Earth without resetting!
+    controls.target.set(0, 0, 0);
+    prevCameraTarget.set(0, 0, 0);
   }
 }
 
@@ -704,6 +743,7 @@ function setupUIControls() {
 
   document.getElementById('select-camera').addEventListener('change', (e) => {
     cameraMode = e.target.value;
+    shouldResetCamera = true;
   });
 
   document.getElementById('select-regime').addEventListener('change', () => {
@@ -725,6 +765,7 @@ function setupUIControls() {
     replayBtn.addEventListener('click', () => {
       currentFrameIdx = 0;
       summaryShown = false;
+      shouldResetCamera = true;
       document.getElementById('encounter-summary-card').style.display = 'none';
       isPlaying = true;
       document.getElementById('play-pause-text').textContent = 'PAUSE';
