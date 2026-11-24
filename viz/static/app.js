@@ -1,0 +1,742 @@
+/**
+ * Autonomous Satellite Collision Avoidance 3D Visualization Engine
+ * Three.js WebGL rendering, 2D B-plane projection, Radar sky-dome, and telemetry stream.
+ *
+ * Full integration with Jena-Optronik RVS3000-3D Spaceborne LiDAR telemetry,
+ * real-time action sequence display table, 3D maneuver markers, and encounter summary.
+ */
+
+// Global State
+let scene, camera, renderer, controls;
+let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh;
+let satPastLine, satPredLine, astPastLine, astPredLine, tcaMarker;
+let maneuverMarkerGroup;
+let telemetryFrames = [];
+let maneuverEvents = [];
+let currentFrameIdx = 0;
+let isPlaying = true;
+let playbackSpeed = 1.0;
+let cameraMode = 'chase';
+let summaryShown = false;
+
+// Scale factors: 1 unit = 100 km for celestial scene, 1 unit = 1 m for close encounter
+const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
+
+function init() {
+  const container = document.getElementById('canvas-container');
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+
+  // Scene
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050811);
+  scene.fog = new THREE.FogExp2(0x050811, 0.00005);
+
+  // Camera
+  camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 5000);
+  camera.position.set(0, 80, 150);
+
+  // Renderer
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(width, height);
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.shadowMap.enabled = true;
+  container.appendChild(renderer.domElement);
+
+  // Orbit Controls
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.05;
+
+  // Lighting
+  const ambientLight = new THREE.AmbientLight(0x334155, 1.2);
+  scene.add(ambientLight);
+
+  const sunLight = new THREE.DirectionalLight(0xffffff, 2.0);
+  sunLight.position.set(200, 100, 300);
+  scene.add(sunLight);
+
+  // Starfield
+  createStarfield();
+
+  // Earth
+  createEarth();
+
+  // Spacecraft Model
+  createSpacecraft();
+
+  // Asteroid Model
+  createAsteroid();
+
+  // Covariance Ellipsoid
+  createCovarianceEllipsoid();
+
+  // Trajectory Lines & Marker Group
+  createTrajectoryLines();
+  maneuverMarkerGroup = new THREE.Group();
+  scene.add(maneuverMarkerGroup);
+
+  // Event Listeners
+  window.addEventListener('resize', onWindowResize);
+  setupUIControls();
+
+  // Load Initial Scenario / Telemetry
+  fetchTelemetryData();
+
+  // Start Animation Loop
+  animate();
+}
+
+function createStarfield() {
+  const starsGeo = new THREE.BufferGeometry();
+  const starCount = 3000;
+  const positions = new Float32Array(starCount * 3);
+
+  for (let i = 0; i < starCount * 3; i += 3) {
+    const r = 1500 + Math.random() * 1000;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    positions[i] = r * Math.sin(phi) * Math.cos(theta);
+    positions[i + 1] = r * Math.sin(phi) * Math.sin(theta);
+    positions[i + 2] = r * Math.cos(phi);
+  }
+
+  starsGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const starsMat = new THREE.PointsMaterial({ color: 0x94a3b8, size: 1.5, transparent: true, opacity: 0.8 });
+  const starField = new THREE.Points(starsGeo, starsMat);
+  scene.add(starField);
+}
+
+function createEarth() {
+  // Earth radius: 6378.137 km -> ~63.78 units in cosmic scale
+  const rEarth = 6378.137 * 1000.0 * SCALE_COSMIC;
+  const earthGeo = new THREE.SphereGeometry(rEarth, 48, 48);
+  const earthMat = new THREE.MeshPhongMaterial({
+    color: 0x1e3a8a,
+    emissive: 0x0a192f,
+    specular: 0x38bdf8,
+    shininess: 15,
+    wireframe: false,
+  });
+  earthMesh = new THREE.Mesh(earthGeo, earthMat);
+  earthMesh.position.set(0, 0, 0);
+  scene.add(earthMesh);
+
+  // Atmosphere Glow Rim
+  const atmosGeo = new THREE.SphereGeometry(rEarth * 1.02, 32, 32);
+  const atmosMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.12,
+    side: THREE.BackSide,
+  });
+  const atmosMesh = new THREE.Mesh(atmosGeo, atmosMat);
+  scene.add(atmosMesh);
+}
+
+function createSpacecraft() {
+  satGroup = new THREE.Group();
+
+  // Satellite Bus (Cuboid 2m x 2m x 3m -> scaled for visibility)
+  const busGeo = new THREE.BoxGeometry(1.5, 1.5, 2.0);
+  const busMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    metalness: 0.8,
+    roughness: 0.2,
+  });
+  const busMesh = new THREE.Mesh(busGeo, busMat);
+  satGroup.add(busMesh);
+
+  // Solar Panels (Gold/Blue photovoltaic arrays)
+  const panelGeo = new THREE.BoxGeometry(6.0, 0.08, 1.2);
+  const panelMat = new THREE.MeshStandardMaterial({
+    color: 0x0284c7,
+    metalness: 0.9,
+    roughness: 0.1,
+  });
+  const panelMesh = new THREE.Mesh(panelGeo, panelMat);
+  panelMesh.position.set(0, 0, 0);
+  satGroup.add(panelMesh);
+
+  // Thruster Plume Nozzle & Dynamic Flash Cone
+  const plumeGeo = new THREE.ConeGeometry(0.8, 2.5, 16);
+  const plumeMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.0,
+    wireframe: true,
+  });
+  plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
+  plumeMesh.rotation.x = Math.PI / 2;
+  plumeMesh.position.set(0, 0, -1.8);
+  satGroup.add(plumeMesh);
+
+  scene.add(satGroup);
+}
+
+function createAsteroid() {
+  // Irregular asteroid geometry
+  const astGeo = new THREE.DodecahedronGeometry(1.2, 1);
+  const astMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    roughness: 0.9,
+    metalness: 0.1,
+  });
+  asteroidMesh = new THREE.Mesh(astGeo, astMat);
+  scene.add(asteroidMesh);
+}
+
+function createCovarianceEllipsoid() {
+  const ellGeo = new THREE.SphereGeometry(1, 16, 16);
+  const ellMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.25,
+    wireframe: true,
+  });
+  covEllipsoidMesh = new THREE.Mesh(ellGeo, ellMat);
+  scene.add(covEllipsoidMesh);
+}
+
+function createTrajectoryLines() {
+  // Satellite Past (Cyan solid)
+  const satPastGeo = new THREE.BufferGeometry();
+  const satPastMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 });
+  satPastLine = new THREE.Line(satPastGeo, satPastMat);
+  scene.add(satPastLine);
+
+  // Asteroid Past (Amber solid)
+  const astPastGeo = new THREE.BufferGeometry();
+  const astPastMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, linewidth: 2 });
+  astPastLine = new THREE.Line(astPastGeo, astPastMat);
+  scene.add(astPastLine);
+
+  // TCA Marker (Pulsing ring at closest approach)
+  const tcaGeo = new THREE.RingGeometry(0.8, 1.2, 32);
+  const tcaMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide });
+  tcaMarker = new THREE.Mesh(tcaGeo, tcaMat);
+  tcaMarker.visible = false;
+  scene.add(tcaMarker);
+}
+
+function fetchTelemetryData() {
+  fetch('/api/replay_data')
+    .then(res => res.json())
+    .then(data => {
+      loadTelemetryPayload(data);
+    })
+    .catch(err => console.log('Waiting for live telemetry stream or server...', err));
+}
+
+function loadTelemetryPayload(data) {
+  if (data && data.frames && data.frames.length > 0) {
+    telemetryFrames = data.frames;
+    maneuverEvents = data.maneuver_events || [];
+    currentFrameIdx = 0;
+    summaryShown = false;
+
+    const summaryCard = document.getElementById('encounter-summary-card');
+    if (summaryCard) summaryCard.style.display = 'none';
+
+    // Update Action Timeline Table
+    renderManeuverTable(maneuverEvents);
+
+    // Update 3D Maneuver Glyphs on orbit
+    updateManeuverMarkers(maneuverEvents);
+
+    console.log(`Loaded ${telemetryFrames.length} telemetry frames with ${maneuverEvents.length} maneuver events.`);
+  }
+}
+
+function renderManeuverTable(events) {
+  const tableBody = document.getElementById('maneuver-table-body');
+  const badge = document.getElementById('action-count-badge');
+  const statusSummary = document.getElementById('burn-status-summary');
+  if (!tableBody) return;
+
+  if (!events || events.length === 0) {
+    if (badge) {
+      badge.textContent = '0 BURNS';
+      badge.style.background = 'rgba(100, 116, 139, 0.2)';
+      badge.style.borderColor = 'rgba(100, 116, 139, 0.4)';
+      badge.style.color = 'var(--text-muted)';
+    }
+    if (statusSummary) {
+      statusSummary.textContent = 'NO MANEUVERS EXECUTED (PASSIVE)';
+      statusSummary.style.color = 'var(--text-muted)';
+    }
+    tableBody.innerHTML = '<tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 14px;">Monitoring approach trajectory... No maneuvers executed yet.</td></tr>';
+    return;
+  }
+
+  if (badge) {
+    badge.textContent = `${events.length} BURN${events.length > 1 ? 'S' : ''}`;
+    badge.style.background = 'rgba(56, 189, 248, 0.2)';
+    badge.style.borderColor = 'rgba(56, 189, 248, 0.6)';
+    badge.style.color = 'var(--accent-cyan)';
+  }
+  if (statusSummary) {
+    statusSummary.textContent = 'EVASION SEQUENCE ENGAGED';
+    statusSummary.style.color = 'var(--accent-green)';
+  }
+
+  let html = '';
+  events.forEach((evt) => {
+    const leadMins = (evt.time_to_tca_s / 60.0).toFixed(1);
+    const leadSecs = evt.time_to_tca_s.toFixed(0);
+    const pcColor = evt.pc < 1e-5 ? 'var(--accent-green)' : (evt.pc < 1e-3 ? 'var(--accent-gold)' : 'var(--accent-red)');
+    const pcStr = evt.pc < 1e-6 ? '< 1.0e-6' : evt.pc.toExponential(2);
+
+    html += `
+      <tr>
+        <td style="font-weight: 700; color: var(--accent-cyan);">#${evt.burn_num}</td>
+        <td>T+${evt.time_s.toFixed(1)}s</td>
+        <td>${leadMins}m (${leadSecs}s)</td>
+        <td style="font-weight: 700; color: var(--accent-gold);">${evt.dv_mps.toFixed(3)} m/s</td>
+        <td><span class="burn-chip">${evt.direction_desc}</span></td>
+        <td>${evt.fuel_remaining_kg.toFixed(2)} kg</td>
+        <td style="color: var(--accent-green); font-weight: 600;">${evt.miss_distance_m.toFixed(1)} m</td>
+        <td style="color: ${pcColor}; font-weight: 700;">${pcStr}</td>
+        <td style="font-size: 11px; color: var(--text-muted);">${evt.reason}</td>
+      </tr>
+    `;
+  });
+
+  tableBody.innerHTML = html;
+}
+
+function updateManeuverMarkers(events) {
+  if (!maneuverMarkerGroup) return;
+
+  // Clear previous markers
+  while (maneuverMarkerGroup.children.length > 0) {
+    const obj = maneuverMarkerGroup.children[0];
+    maneuverMarkerGroup.remove(obj);
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) obj.material.dispose();
+  }
+
+  if (!events || events.length === 0) return;
+
+  events.forEach((evt) => {
+    const loc = evt.burn_location_eci;
+    const x = loc[0] * SCALE_COSMIC;
+    const y = loc[1] * SCALE_COSMIC;
+    const z = loc[2] * SCALE_COSMIC;
+
+    // Glowing diamond marker at burn location
+    const geo = new THREE.OctahedronGeometry(0.9, 0);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: false });
+    const marker = new THREE.Mesh(geo, mat);
+    marker.position.set(x, y, z);
+    maneuverMarkerGroup.add(marker);
+
+    // Thrust vector arrow
+    const dir = new THREE.Vector3(evt.thrust_dir_eci[0], evt.thrust_dir_eci[1], evt.thrust_dir_eci[2]);
+    if (dir.lengthSq() > 1e-4) {
+      dir.normalize();
+      const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(x, y, z), 7.0, 0x00f0ff, 2.0, 1.2);
+      maneuverMarkerGroup.add(arrow);
+    }
+  });
+}
+
+function showEncounterSummary() {
+  if (summaryShown || telemetryFrames.length === 0) return;
+  summaryShown = true;
+
+  const lastFrame = telemetryFrames[telemetryFrames.length - 1];
+  const card = document.getElementById('encounter-summary-card');
+  const headline = document.getElementById('summary-headline');
+  const sumActions = document.getElementById('sum-actions-count');
+  const sumDv = document.getElementById('sum-delta-v');
+  const sumMiss = document.getElementById('sum-miss-dist');
+  const sumPc = document.getElementById('sum-final-pc');
+
+  const totalDv = maneuverEvents.reduce((acc, e) => acc + e.dv_mps, 0.0);
+  const finalMiss = lastFrame.b_plane.miss_distance_m;
+  const hardRadius = lastFrame.b_plane.hard_body_radius_m;
+  const finalPc = lastFrame.b_plane.pc;
+
+  const isSafe = finalMiss > hardRadius && finalPc < 1e-3;
+
+  if (headline) {
+    if (isSafe) {
+      headline.textContent = 'MISSION STATUS: SAFE ENCOUNTER (ASTEROID EVADED)';
+      headline.style.color = 'var(--accent-green)';
+    } else {
+      headline.textContent = 'MISSION STATUS: COLLISION ALERT (HARD BODY IMPACT)';
+      headline.style.color = 'var(--accent-red)';
+    }
+  }
+
+  if (sumActions) sumActions.textContent = `${maneuverEvents.length} Burn${maneuverEvents.length === 1 ? '' : 's'}`;
+  if (sumDv) sumDv.textContent = `${totalDv.toFixed(3)} m/s`;
+  if (sumMiss) {
+    sumMiss.textContent = `${finalMiss.toFixed(1)} m`;
+    sumMiss.style.color = isSafe ? 'var(--accent-green)' : 'var(--accent-red)';
+  }
+  if (sumPc) {
+    sumPc.textContent = finalPc < 1e-6 ? '< 1.0e-6' : finalPc.toExponential(2);
+    sumPc.style.color = isSafe ? 'var(--accent-green)' : 'var(--accent-red)';
+  }
+
+  if (card) {
+    card.style.display = 'block';
+  }
+}
+
+let lastRenderTime = performance.now();
+let frameTimeAccumulator = 0.0;
+
+function animate(timestamp) {
+  requestAnimationFrame(animate);
+
+  const now = timestamp || performance.now();
+  const deltaRealSec = Math.min(0.2, (now - lastRenderTime) / 1000.0);
+  lastRenderTime = now;
+
+  if (telemetryFrames.length > 0 && isPlaying) {
+    const frame = telemetryFrames[currentFrameIdx];
+    const frameDt = (frame && frame.dt_s) ? frame.dt_s : 5.0;
+
+    // Auto Slow-Motion near TCA
+    let activeSpeed = playbackSpeed;
+    if (frame && frame.encounter.time_to_tca_s < 30.0 && frame.encounter.time_to_tca_s > 0) {
+      activeSpeed = Math.min(playbackSpeed, 0.25);
+    }
+
+    frameTimeAccumulator += deltaRealSec * activeSpeed;
+    if (frameTimeAccumulator >= frameDt) {
+      const stepsToAdvance = Math.floor(frameTimeAccumulator / frameDt);
+      frameTimeAccumulator -= stepsToAdvance * frameDt;
+      for (let s = 0; s < stepsToAdvance; s++) {
+        if (currentFrameIdx >= telemetryFrames.length - 1) {
+          showEncounterSummary();
+          break;
+        }
+        currentFrameIdx++;
+      }
+      updateSimulationFrame();
+    }
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+function updateSimulationFrame() {
+  const frame = telemetryFrames[currentFrameIdx];
+  if (!frame) return;
+
+  // 1. Satellite Position
+  const satPos = frame.satellite.r_eci;
+  const satX = satPos[0] * SCALE_COSMIC;
+  const satY = satPos[1] * SCALE_COSMIC;
+  const satZ = satPos[2] * SCALE_COSMIC;
+  satGroup.position.set(satX, satY, satZ);
+
+  // Orient satellite along velocity
+  const satVel = frame.satellite.v_eci;
+  const vNorm = Math.sqrt(satVel[0]**2 + satVel[1]**2 + satVel[2]**2);
+  if (vNorm > 0) {
+    satGroup.lookAt(satX + satVel[0], satY + satVel[1], satZ + satVel[2]);
+  }
+
+  // 2. Asteroid Position
+  const astPos = frame.asteroid.r_eci;
+  const astX = astPos[0] * SCALE_COSMIC;
+  const astY = astPos[1] * SCALE_COSMIC;
+  const astZ = astPos[2] * SCALE_COSMIC;
+  asteroidMesh.position.set(astX, astY, astZ);
+
+  // 3. 3-Sigma Covariance Ellipsoid
+  const ellData = frame.estimation.ellipsoid_3sigma;
+  if (ellData && ellData.semi_axes) {
+    covEllipsoidMesh.position.set(astX, astY, astZ);
+    // Scale semi-axes (in cosmic scale, magnified 8x for visual clarity)
+    const sx = Math.max(0.5, ellData.semi_axes[0] * SCALE_COSMIC * 8.0);
+    const sy = Math.max(0.5, ellData.semi_axes[1] * SCALE_COSMIC * 8.0);
+    const sz = Math.max(0.5, ellData.semi_axes[2] * SCALE_COSMIC * 8.0);
+    covEllipsoidMesh.scale.set(sx, sy, sz);
+  }
+
+  // 4. Thruster Burn Visualization
+  const isFiring = frame.action.is_firing;
+  const banner = document.getElementById('maneuver-banner');
+  if (isFiring) {
+    plumeMesh.material.opacity = 0.95;
+    plumeMesh.scale.set(1.8, 1.8, 1.8);
+    if (banner) banner.style.display = 'block';
+  } else {
+    plumeMesh.material.opacity = 0.0;
+    plumeMesh.scale.set(1.0, 1.0, 1.0);
+    if (banner) banner.style.display = 'none';
+  }
+
+  // 5. Update Orbit Trails
+  updateTrails(currentFrameIdx);
+
+  // 6. Camera Tracking
+  updateCamera(satX, satY, satZ, astX, astY, astZ);
+
+  // 7. Update 2D Insets (Radar & B-Plane)
+  renderRadarCanvas(frame);
+  renderBPlaneCanvas(frame);
+
+  // 8. Update HUD Metrics
+  updateHUD(frame);
+
+  // Frame advancement is handled in animate() synchronized to wall-clock time
+}
+
+function updateTrails(idx) {
+  const satPts = [];
+  const astPts = [];
+  const startIdx = Math.max(0, idx - 120);
+
+  for (let i = startIdx; i <= idx; i++) {
+    const f = telemetryFrames[i];
+    satPts.push(new THREE.Vector3(f.satellite.r_eci[0] * SCALE_COSMIC, f.satellite.r_eci[1] * SCALE_COSMIC, f.satellite.r_eci[2] * SCALE_COSMIC));
+    astPts.push(new THREE.Vector3(f.asteroid.r_eci[0] * SCALE_COSMIC, f.asteroid.r_eci[1] * SCALE_COSMIC, f.asteroid.r_eci[2] * SCALE_COSMIC));
+  }
+
+  satPastLine.geometry.setFromPoints(satPts);
+  astPastLine.geometry.setFromPoints(astPts);
+}
+
+function updateCamera(satX, satY, satZ, astX, astY, astZ) {
+  if (cameraMode === 'chase') {
+    camera.position.set(satX + 8, satY + 6, satZ + 12);
+    controls.target.set(satX, satY, satZ);
+  } else if (cameraMode === 'encounter') {
+    const midX = (satX + astX) / 2.0;
+    const midY = (satY + astY) / 2.0;
+    const midZ = (satZ + astZ) / 2.0;
+    camera.position.set(midX + 15, midY + 10, midZ + 20);
+    controls.target.set(midX, midY, midZ);
+  } else if (cameraMode === 'orbit') {
+    camera.position.set(0, 120, 220);
+    controls.target.set(0, 0, 0);
+  } else if (cameraMode === 'bplane') {
+    const dx = satX - astX;
+    const dy = satY - astY;
+    const dz = satZ - astZ;
+    const dist = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1.0;
+    camera.position.set(satX - (dx/dist)*16, satY - (dy/dist)*16 + 5, satZ - (dz/dist)*16);
+    controls.target.set(satX, satY, satZ);
+  }
+}
+
+function renderRadarCanvas(frame) {
+  const canvas = document.getElementById('radar-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width = 248;
+  const h = canvas.height = 160;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Center
+  const cx = w / 2;
+  const cy = h / 2;
+
+  // Concentric Rings
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+  ctx.lineWidth = 1;
+  [30, 55, 75].forEach(r => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // Crosshairs
+  ctx.beginPath();
+  ctx.moveTo(cx - 75, cy); ctx.lineTo(cx + 75, cy);
+  ctx.moveTo(cx, cy - 75); ctx.lineTo(cx, cy + 75);
+  ctx.stroke();
+
+  // Asteroid Blip from Azimuth & Elevation
+  const az = frame.encounter.azimuth_rad;
+  const rangeScale = Math.min(75.0, (frame.encounter.range_m / 100000.0) * 75.0);
+
+  const blipX = cx + rangeScale * Math.sin(az);
+  const blipY = cy - rangeScale * Math.cos(az);
+
+  ctx.fillStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.arc(blipX, blipY, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(239, 68, 68, 0.6)';
+  ctx.beginPath();
+  ctx.arc(blipX, blipY, 7, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function renderBPlaneCanvas(frame) {
+  const canvas = document.getElementById('bplane-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width = 288;
+  const h = canvas.height = 200;
+
+  ctx.clearRect(0, 0, w, h);
+  const cx = w / 2;
+  const cy = h / 2;
+
+  // Grid
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(20, cy); ctx.lineTo(w - 20, cy);
+  ctx.moveTo(cx, 20); ctx.lineTo(cx, h - 20);
+  ctx.stroke();
+
+  // Hard Body Collision Circle (Combined Radius)
+  const scale = 0.15; // pixels per meter
+  const rHard = Math.max(4, frame.b_plane.hard_body_radius_m * scale);
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.3)';
+  ctx.strokeStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.arc(cx, cy, rHard, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // 3-Sigma Miss Ellipse
+  const bp = frame.b_plane;
+  const bx = cx + bp.miss_vector_m[0] * scale;
+  const by = cy - bp.miss_vector_m[1] * scale;
+  const a = Math.max(6, bp.sigma_semi_major_m * scale * 3.0);
+  const b = Math.max(4, bp.sigma_semi_minor_m * scale * 3.0);
+  const rot = bp.orientation_angle_rad;
+
+  ctx.save();
+  ctx.translate(bx, by);
+  ctx.rotate(rot);
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, a, b, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Miss Vector Point
+  ctx.fillStyle = '#22c55e';
+  ctx.beginPath();
+  ctx.arc(bx, by, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function updateHUD(frame) {
+  // Radar readouts
+  const rangeElem = document.getElementById('telem-range');
+  if (rangeElem) rangeElem.textContent = (frame.encounter.range_m / 1000.0).toFixed(1) + ' km';
+
+  const rateElem = document.getElementById('telem-range-rate');
+  if (rateElem) rateElem.textContent = (frame.encounter.range_rate_mps / 1000.0).toFixed(2) + ' km/s';
+
+  const vrelElem = document.getElementById('telem-vrel');
+  if (vrelElem) vrelElem.textContent = frame.encounter.relative_speed_mps.toFixed(0) + ' m/s';
+
+  const tcaElem = document.getElementById('telem-tca');
+  if (tcaElem) tcaElem.textContent = Math.max(0, frame.encounter.time_to_tca_s).toFixed(1) + ' s';
+
+  const azElElem = document.getElementById('telem-az-el');
+  if (azElElem) azElElem.textContent = `${frame.encounter.azimuth_deg.toFixed(1)}° / ${frame.encounter.elevation_deg.toFixed(1)}°`;
+
+  const sigmaElem = document.getElementById('telem-sigma-pos');
+  if (sigmaElem) sigmaElem.textContent = frame.estimation.sigma_pos_m.toFixed(1) + ' m';
+
+  const devElem = document.getElementById('telem-orbit-dev');
+  if (devElem) devElem.textContent = frame.satellite.orbit_deviation_m.toFixed(1) + ' m';
+
+  // Action readouts
+  const fuel = frame.satellite.fuel_kg;
+  const fuelElem = document.getElementById('telem-fuel');
+  if (fuelElem) fuelElem.textContent = `${fuel.toFixed(1)} kg (${fuel.toFixed(0)}%)`;
+
+  const fuelGauge = document.getElementById('fuel-gauge-fill');
+  if (fuelGauge) fuelGauge.style.width = `${fuel}%`;
+
+  const dvSpent = 100.0 - frame.satellite.remaining_dv_mps;
+  const dvElem = document.getElementById('telem-dv-spent');
+  if (dvElem) dvElem.textContent = `${dvSpent.toFixed(2)} m/s`;
+
+  const dvGauge = document.getElementById('dv-gauge-fill');
+  if (dvGauge) dvGauge.style.width = `${Math.min(100, (dvSpent / 10.0) * 100)}%`;
+
+  // B-Plane readouts
+  const pc = frame.b_plane.pc;
+  const pcElem = document.getElementById('telem-pc');
+  if (pcElem) {
+    pcElem.textContent = pc < 1e-6 ? '< 1e-6' : pc.toExponential(2);
+    pcElem.className = 'risk-val ' + (pc > 1e-3 ? 'high' : pc > 1e-5 ? 'med' : '');
+  }
+
+  const missElem = document.getElementById('telem-miss');
+  if (missElem) missElem.textContent = `${frame.b_plane.miss_distance_m.toFixed(1)} m`;
+}
+
+function fetchScenario(policy, seed) {
+  const pol = policy || document.getElementById('select-policy').value;
+  const reg = document.getElementById('select-regime').value;
+  const s = seed !== undefined ? seed : Math.floor(Math.random() * 100000);
+
+  fetch(`/api/run_episode?policy=${pol}&regime=${reg}&sensor=rvs3000&seed=${s}`)
+    .then(res => res.json())
+    .then(data => {
+      loadTelemetryPayload(data);
+    })
+    .catch(err => console.error('Error fetching episode telemetry:', err));
+}
+
+function setupUIControls() {
+  document.getElementById('btn-play-pause').addEventListener('click', () => {
+    isPlaying = !isPlaying;
+    document.getElementById('play-pause-text').textContent = isPlaying ? 'PAUSE' : 'PLAY';
+    document.getElementById('play-pause-icon').textContent = isPlaying ? '⏸' : '▶';
+  });
+
+  document.getElementById('select-speed').addEventListener('change', (e) => {
+    playbackSpeed = parseFloat(e.target.value);
+  });
+
+  document.getElementById('select-camera').addEventListener('change', (e) => {
+    cameraMode = e.target.value;
+  });
+
+  document.getElementById('select-regime').addEventListener('change', () => {
+    fetchScenario();
+  });
+
+  document.getElementById('select-policy').addEventListener('change', (e) => {
+    const pol = e.target.value;
+    document.getElementById('policy-badge').textContent = e.target.options[e.target.selectedIndex].text;
+    fetchScenario(pol);
+  });
+
+  document.getElementById('btn-new-scenario').addEventListener('click', () => {
+    fetchScenario();
+  });
+
+  const replayBtn = document.getElementById('btn-replay-summary');
+  if (replayBtn) {
+    replayBtn.addEventListener('click', () => {
+      currentFrameIdx = 0;
+      summaryShown = false;
+      document.getElementById('encounter-summary-card').style.display = 'none';
+      isPlaying = true;
+      document.getElementById('play-pause-text').textContent = 'PAUSE';
+      document.getElementById('play-pause-icon').textContent = '⏸';
+    });
+  }
+}
+
+function onWindowResize() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+window.onload = init;

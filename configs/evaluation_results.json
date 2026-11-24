@@ -1,0 +1,378 @@
+{
+  "Passive (No-Maneuver)": {
+    "policy_name": "PassivePolicy",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 66.66666666666666,
+    "success_rate_ci_95": [
+      58.78975668678505,
+      73.71123516761239
+    ],
+    "miss_distance_m": {
+      "mean": 1397.1680450492534,
+      "std": 3451.2741643557683,
+      "median": 282.66691296036424,
+      "p5": 4.3965470415183665,
+      "p95": 5710.945971686756
+    },
+    "delta_v_spent_mps": {
+      "mean": 0.0,
+      "std": 0.0,
+      "median": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "mean_pc_at_tca": 0.09641578334489004,
+    "median_pc_at_tca": 7.760899998579605e-10,
+    "mean_fuel_remaining_percent": 100.0,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 250.1140606600128,
+        "mean_delta_v_mps": 0.0,
+        "mean_pc": 0.05467780252402474
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 1759.395619066908,
+        "mean_delta_v_mps": 0.0,
+        "mean_pc": 0.10959619834095274
+      }
+    },
+    "elapsed_seconds": 293.5483958721161,
+    "mean_step_time_ms": 12.45893939336141
+  },
+  "Optimal B-Plane Deflection": {
+    "policy_name": "OptimalBPlanePolicy",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 92.66666666666666,
+    "success_rate_ci_95": [
+      87.34642066329596,
+      95.8561184839615
+    ],
+    "miss_distance_m": {
+      "mean": 1520.1616060058623,
+      "std": 3408.262954515139,
+      "median": 511.00137477121143,
+      "p5": 43.66704701742846,
+      "p95": 5710.945971686756
+    },
+    "delta_v_spent_mps": {
+      "mean": 0.8394170354221753,
+      "std": 0.9815763912913166,
+      "median": 0.0,
+      "p95": 2.0340891416514344,
+      "max": 2.087855147699449
+    },
+    "mean_pc_at_tca": 9.520507101808894e-06,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 99.80555157538768,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 458.2631581390838,
+        "mean_delta_v_mps": 1.2236387666689825,
+        "mean_pc": 2.4496464877208333e-05
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 1855.497957963792,
+        "mean_delta_v_mps": 0.7180838571337097,
+        "mean_pc": 4.791257277998544e-06
+      }
+    },
+    "elapsed_seconds": 208.18534326553345,
+    "mean_step_time_ms": 8.83323924806383
+  },
+  "Threshold-Pc Heuristic": {
+    "policy_name": "ThresholdPcPolicy",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 91.33333333333333,
+    "success_rate_ci_95": [
+      85.7371776263781,
+      94.86528217252759
+    ],
+    "miss_distance_m": {
+      "mean": 1525.2261124530721,
+      "std": 3407.2114770217954,
+      "median": 543.761027734022,
+      "p5": 19.28471296662198,
+      "p95": 5710.945971686756
+    },
+    "delta_v_spent_mps": {
+      "mean": 0.7701351731396723,
+      "std": 0.9706888794893276,
+      "median": 0.0,
+      "p95": 2.044784886586989,
+      "max": 2.0760802809314387
+    },
+    "mean_pc_at_tca": 0.0002596341732345694,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 99.82160077347217,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 458.2631581390838,
+        "mean_delta_v_mps": 1.2236387666689825,
+        "mean_pc": 2.4496464877208333e-05
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 1862.161782236437,
+        "mean_delta_v_mps": 0.6269235120251532,
+        "mean_pc": 0.00033388818640005193
+      }
+    },
+    "elapsed_seconds": 158.4516305923462,
+    "mean_step_time_ms": 6.7170839521620005
+  },
+  "CW-MPC Receding Horizon": {
+    "policy_name": "CWMPCBaselinePolicy",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 66.66666666666666,
+    "success_rate_ci_95": [
+      58.78975668678505,
+      73.71123516761239
+    ],
+    "miss_distance_m": {
+      "mean": 1398.734228634341,
+      "std": 3450.692008576443,
+      "median": 282.66691296036424,
+      "p5": 8.470633301978927,
+      "p95": 5710.945971686756
+    },
+    "delta_v_spent_mps": {
+      "mean": 0.9744737979286336,
+      "std": 1.518652080589096,
+      "median": 0.0,
+      "p95": 4.067904899569088,
+      "max": 6.326932660722303
+    },
+    "mean_pc_at_tca": 0.026670145413887052,
+    "median_pc_at_tca": 4.7771139143754866e-15,
+    "mean_fuel_remaining_percent": 99.77433687872869,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 251.16837967277058,
+        "mean_delta_v_mps": 0.5274484972445501,
+        "mean_pc": 0.04942927134693579
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 1761.1234440958895,
+        "mean_delta_v_mps": 1.1156396823551864,
+        "mean_pc": 0.019483053013976924
+      }
+    },
+    "elapsed_seconds": 227.5742483139038,
+    "mean_step_time_ms": 9.697198624081082
+  },
+  "PPO (Continuous, Full Covariance)": {
+    "policy_name": "PPO (Continuous, Full Covariance)",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 100.0,
+    "success_rate_ci_95": [
+      97.50297556319235,
+      100.0
+    ],
+    "miss_distance_m": {
+      "mean": 6833.35572052275,
+      "std": 4695.898276760189,
+      "median": 5998.718792314632,
+      "p5": 1467.7495808533988,
+      "p95": 16095.989920768434
+    },
+    "delta_v_spent_mps": {
+      "mean": 40.23503158241768,
+      "std": 14.623013790329363,
+      "median": 38.90868980932127,
+      "p95": 66.71382822757835,
+      "max": 83.88601957136866
+    },
+    "mean_pc_at_tca": 7.836258758803775e-07,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 90.77305249754959,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 2390.9652886178724,
+        "mean_delta_v_mps": 24.79014278126705,
+        "mean_pc": 2.4928928631803485e-06
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 8236.215856913765,
+        "mean_delta_v_mps": 45.112364888044205,
+        "mean_pc": 2.438573535751232e-07
+      }
+    },
+    "elapsed_seconds": 275.7489151954651,
+    "mean_step_time_ms": 11.785325357649063
+  },
+  "SAC (Continuous Off-Policy)": {
+    "policy_name": "SAC (Continuous Off-Policy)",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 100.0,
+    "success_rate_ci_95": [
+      97.50297556319235,
+      100.0
+    ],
+    "miss_distance_m": {
+      "mean": 19774.32533234667,
+      "std": 14124.014642505294,
+      "median": 15739.268026799866,
+      "p5": 4534.172442986413,
+      "p95": 48233.050586411235
+    },
+    "delta_v_spent_mps": {
+      "mean": 156.1060515358631,
+      "std": 44.6591453140115,
+      "median": 158.7505857921745,
+      "p95": 223.5720942547887,
+      "max": 239.92479044544282
+    },
+    "mean_pc_at_tca": 3.565513583237031e-08,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 65.19940242113375,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 7216.982231521895,
+        "mean_delta_v_mps": 95.82384801090242,
+        "mean_pc": 1.4856306596820962e-07
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 23739.802101028177,
+        "mean_delta_v_mps": 175.14253685953486,
+        "mean_pc": 0.0
+      }
+    },
+    "elapsed_seconds": 293.2238163948059,
+    "mean_step_time_ms": 12.516879431406657
+  },
+  "PPO Ablation (No Covariance in Obs)": {
+    "policy_name": "PPO Ablation (No Covariance in Obs)",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 100.0,
+    "success_rate_ci_95": [
+      97.50297556319235,
+      100.0
+    ],
+    "miss_distance_m": {
+      "mean": 5531.745951711081,
+      "std": 5292.267453844411,
+      "median": 3598.437022592559,
+      "p5": 614.6526624048428,
+      "p95": 17201.851255451696
+    },
+    "delta_v_spent_mps": {
+      "mean": 29.268675947777265,
+      "std": 15.88655235479793,
+      "median": 27.02728273419925,
+      "p95": 62.17337153000219,
+      "max": 79.3966687534349
+    },
+    "mean_pc_at_tca": 1.7052244238094075e-06,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 93.27602165798147,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 1736.041672203573,
+        "mean_delta_v_mps": 17.4647516204753,
+        "mean_pc": 6.570432243648759e-06
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 6730.389408397664,
+        "mean_delta_v_mps": 32.996230998504195,
+        "mean_pc": 1.6884300701803388e-07
+      }
+    },
+    "elapsed_seconds": 244.83562755584717,
+    "mean_step_time_ms": 10.433964527977837
+  },
+  "PPO Ablation (Discrete Actions)": {
+    "policy_name": "PPO Ablation (Discrete Actions)",
+    "num_episodes": 150,
+    "collision_rate_percent": 0.0,
+    "collision_rate_ci_95": [
+      0.0,
+      2.49702443680766
+    ],
+    "success_rate_percent": 98.66666666666667,
+    "success_rate_ci_95": [
+      95.26930912996325,
+      99.6335870848773
+    ],
+    "miss_distance_m": {
+      "mean": 20460.94466324686,
+      "std": 17055.845699775906,
+      "median": 17300.981122673635,
+      "p5": 654.7128015244141,
+      "p95": 54814.45041424501
+    },
+    "delta_v_spent_mps": {
+      "mean": 161.47127906609745,
+      "std": 45.20934554401764,
+      "median": 163.0918951315854,
+      "p95": 227.28287612706956,
+      "max": 240.43917564833072
+    },
+    "mean_pc_at_tca": 2.279289455124484e-06,
+    "median_pc_at_tca": 0.0,
+    "mean_fuel_remaining_percent": 64.04653688144242,
+    "stratified_by_warning_time": {
+      "short_warning_under_300s": {
+        "count": 36,
+        "mean_miss_m": 6147.96858975158,
+        "mean_delta_v_mps": 97.51289556480222,
+        "mean_pc": 7.838014016336452e-06
+      },
+      "long_warning_over_300s": {
+        "count": 114,
+        "mean_miss_m": 24980.83184435063,
+        "mean_delta_v_mps": 181.66866332966438,
+        "mean_pc": 5.239027515838626e-07
+      }
+    },
+    "elapsed_seconds": 247.7210259437561,
+    "mean_step_time_ms": 10.673667399088542
+  }
+}

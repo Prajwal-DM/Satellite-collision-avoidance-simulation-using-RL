@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Autonomous Satellite Collision Avoidance Simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Three.js and OrbitControls via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+  <!-- 3D WebGL Canvas Container -->
+  <div id="canvas-container"></div>
+
+  <!-- Top Controls & Telemetry HUD -->
+  <div id="top-bar" class="hud-panel">
+    <div class="brand-section">
+      <span class="brand-title">Aegis-Orbit</span>
+      <select id="select-regime" style="font-size: 11px; padding: 4px 8px; font-family: var(--font-mono); border-color: var(--accent-cyan);">
+        <option value="extended" selected>STRATEGIC (30m Warning)</option>
+        <option value="tactical">TACTICAL (5m Warning)</option>
+      </select>
+      <span class="badge" id="sensor-badge" style="background: rgba(34, 197, 94, 0.15); color: #22c55e; border-color: rgba(34, 197, 94, 0.4);">
+        🛰️ RVS3000-3D LIDAR (1cm / 10μrad LSB)
+      </span>
+      <span class="badge" id="policy-badge">PPO (RL)</span>
+    </div>
+
+    <div class="controls-section">
+      <button class="btn" id="btn-play-pause">
+        <span id="play-pause-icon">⏸</span> <span id="play-pause-text">PAUSE</span>
+      </button>
+
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="telem-label">SPEED:</span>
+        <select id="select-speed">
+          <option value="0.5">0.5x</option>
+          <option value="1.0" selected>1.0x (Realtime)</option>
+          <option value="2.0">2.0x</option>
+          <option value="5.0">5.0x</option>
+          <option value="10.0">10x</option>
+          <option value="50.0">50x</option>
+        </select>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="telem-label">POLICY:</span>
+        <select id="select-policy">
+          <option value="ppo" selected>RL: PPO Agent</option>
+          <option value="sac">RL: SAC Agent</option>
+          <option value="optimal_bplane">Baseline: Optimal B-Plane</option>
+          <option value="threshold_pc">Baseline: Threshold-Pc</option>
+          <option value="cw_mpc">Baseline: CW-MPC</option>
+          <option value="passive">Baseline: Passive (No-Op)</option>
+        </select>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="telem-label">CAMERA:</span>
+        <select id="select-camera">
+          <option value="chase" selected>Chase (Satellite)</option>
+          <option value="encounter">Encounter View</option>
+          <option value="orbit">Free Orbit</option>
+          <option value="bplane">B-Plane Normal</option>
+        </select>
+      </div>
+
+      <button class="btn" id="btn-new-scenario">🔄 NEW ENCOUNTER</button>
+    </div>
+  </div>
+
+  <!-- Approach Radar / Sky-Dome Panel (Top-Right) -->
+  <div id="radar-panel" class="hud-panel">
+    <div class="panel-header">
+      <span>APPROACH SKY-DOME</span>
+      <span id="telem-range-rate" style="color: var(--accent-cyan);">-- km/s</span>
+    </div>
+    <canvas id="radar-canvas"></canvas>
+    
+    <div class="telemetry-grid">
+      <div class="telemetry-item">
+        <span class="telem-label">RANGE</span>
+        <span class="telem-val" id="telem-range">-- km</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">REL SPEED</span>
+        <span class="telem-val" id="telem-vrel">-- m/s</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">TIME TO TCA</span>
+        <span class="telem-val" id="telem-tca">-- s</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">AZ / EL</span>
+        <span class="telem-val" id="telem-az-el">--° / --°</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">1-SIGMA POS ERR</span>
+        <span class="telem-val" id="telem-sigma-pos">-- m</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telem-label">ORBIT DEV</span>
+        <span class="telem-val" id="telem-orbit-dev">-- m</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Action & Propulsion Panel (Bottom-Left) -->
+  <div id="action-panel" class="hud-panel">
+    <div id="maneuver-banner">⚡ ACTIVE THRUSTER BURN ⚡</div>
+    
+    <div class="panel-header">
+      <span>PROPULSION & DELTA-V</span>
+      <span id="telem-status" style="color: var(--accent-green);">ARMED</span>
+    </div>
+
+    <div class="gauge-container">
+      <div class="gauge-label">
+        <span>DELTA-V EXPENDED</span>
+        <span id="telem-dv-spent">0.00 m/s</span>
+      </div>
+      <div class="gauge-bar-bg">
+        <div class="gauge-bar-fill" id="dv-gauge-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <div class="gauge-container">
+      <div class="gauge-label">
+        <span>FUEL REMAINING</span>
+        <span id="telem-fuel">100.0 kg (100%)</span>
+      </div>
+      <div class="gauge-bar-bg">
+        <div class="gauge-bar-fill" id="fuel-gauge-fill" style="width: 100%;"></div>
+      </div>
+    </div>
+
+    <div id="event-log">
+      <div class="log-entry">[T=0.0s] System initialized. Tracking active.</div>
+    </div>
+  </div>
+
+  <!-- B-Plane Encounter Widget (Bottom-Right) -->
+  <div id="bplane-panel" class="hud-panel">
+    <div class="panel-header">
+      <span>B-PLANE COLLISION PLANE</span>
+      <span id="bplane-status">3-SIGMA PROJECTION</span>
+    </div>
+
+    <canvas id="bplane-canvas"></canvas>
+
+    <div class="risk-readout">
+      <div>
+        <div class="telem-label">COLLISION PROB (Pc)</div>
+        <div class="risk-val" id="telem-pc">--</div>
+      </div>
+      <div style="text-align: right;">
+        <div class="telem-label">MISS DISTANCE</div>
+        <div class="risk-val" id="telem-miss">-- m</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dedicated Actions Taken / Maneuver Sequence Table (Bottom Middle) -->
+  <div id="maneuver-table-panel" class="hud-panel">
+    <div class="panel-header">
+      <span style="display: flex; align-items: center; gap: 8px;">
+        <span style="color: var(--accent-cyan);">🚀 SATELLITE ACTIONS TAKEN TO DODGE ASTEROID</span>
+        <span class="badge" id="action-count-badge">0 BURNS</span>
+      </span>
+      <span class="telem-label" id="burn-status-summary">STANDBY</span>
+    </div>
+    <div id="maneuver-table-container">
+      <table id="maneuver-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Sim Time</th>
+            <th>Lead Time</th>
+            <th>Δv Executed</th>
+            <th>Direction</th>
+            <th>Fuel Left</th>
+            <th>Miss Dist</th>
+            <th>Pc Outcome</th>
+            <th>Guidance Reason</th>
+          </tr>
+        </thead>
+        <tbody id="maneuver-table-body">
+          <tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 12px;">Monitoring approach trajectory... No maneuvers executed yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Encounter Outcome Summary Alert Card -->
+  <div id="encounter-summary-card" class="hud-panel" style="display: none;">
+    <div class="summary-title" id="summary-headline">MISSION STATUS: SAFE ENCOUNTER</div>
+    <div class="summary-grid" id="summary-stats">
+      <div class="summary-stat-box">
+        <span class="telem-label">TOTAL ACTIONS:</span>
+        <div class="telem-val" id="sum-actions-count" style="font-size: 14px;">1 Burn</div>
+      </div>
+      <div class="summary-stat-box">
+        <span class="telem-label">TOTAL DELTA-V:</span>
+        <div class="telem-val" id="sum-delta-v" style="font-size: 14px;">0.84 m/s</div>
+      </div>
+      <div class="summary-stat-box">
+        <span class="telem-label">FINAL MISS DISTANCE:</span>
+        <div class="telem-val" id="sum-miss-dist" style="font-size: 14px; color: var(--accent-green);">1,520 m</div>
+      </div>
+      <div class="summary-stat-box">
+        <span class="telem-label">FINAL PC AT TCA:</span>
+        <div class="telem-val" id="sum-final-pc" style="font-size: 14px; color: var(--accent-green);">9.5e-6</div>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="btn-replay-summary" style="margin-top: 10px; width: 100%; justify-content: center;">🔄 REPLAY ENCOUNTER</button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

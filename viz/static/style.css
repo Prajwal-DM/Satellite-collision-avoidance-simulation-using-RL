@@ -1,0 +1,404 @@
+/* Aerospace Telemetry & 3D Visualization Styling */
+:root {
+  --bg-color: #070b12;
+  --panel-bg: rgba(13, 21, 37, 0.85);
+  --panel-border: rgba(56, 189, 248, 0.25);
+  --accent-cyan: #38bdf8;
+  --accent-green: #22c55e;
+  --accent-amber: #f59e0b;
+  --accent-red: #ef4444;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --font-mono: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+body, html {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-color);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  color: var(--text-main);
+}
+
+#canvas-container {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+/* Glassmorphic Panels */
+.hud-panel {
+  position: absolute;
+  background: var(--panel-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  z-index: 10;
+  pointer-events: auto;
+}
+
+/* Top Control Bar */
+#top-bar {
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+}
+
+.brand-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--accent-cyan);
+}
+
+.badge {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  font-family: var(--font-mono);
+}
+
+.controls-section {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--text-main);
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: var(--accent-cyan);
+}
+
+.btn-primary {
+  background: rgba(56, 189, 248, 0.25);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+select {
+  background: rgba(13, 21, 37, 0.9);
+  color: var(--text-main);
+  border: 1px solid var(--panel-border);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  outline: none;
+}
+
+/* Approach Radar / Sky-Dome (Top-Right) */
+#radar-panel {
+  top: 84px;
+  right: 16px;
+  width: 280px;
+  padding: 16px;
+}
+
+.panel-header {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+}
+
+#radar-canvas {
+  width: 248px;
+  height: 160px;
+  background: rgba(0, 0, 0, 0.4);
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: block;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.telemetry-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.telem-label {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.telem-val {
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+/* Action & Maneuver Banner (Bottom-Left) */
+#action-panel {
+  bottom: 16px;
+  left: 16px;
+  width: 320px;
+  padding: 16px;
+}
+
+#maneuver-banner {
+  display: none;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid var(--accent-red);
+  color: var(--accent-red);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 1.5px;
+  text-align: center;
+  margin-bottom: 12px;
+  animation: pulse 1s infinite alternate;
+}
+
+@keyframes pulse {
+  0% { opacity: 0.6; box-shadow: 0 0 10px rgba(239, 68, 68, 0.3); }
+  100% { opacity: 1.0; box-shadow: 0 0 20px rgba(239, 68, 68, 0.8); }
+}
+
+.gauge-container {
+  margin-top: 10px;
+}
+
+.gauge-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+}
+
+.gauge-bar-bg {
+  width: 100%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.gauge-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-green), var(--accent-cyan));
+  width: 100%;
+  transition: width 0.3s ease;
+}
+
+#event-log {
+  margin-top: 12px;
+  max-height: 120px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 8px;
+}
+
+.log-entry {
+  margin-bottom: 4px;
+}
+
+/* B-Plane Inset Widget (Bottom-Right) */
+#bplane-panel {
+  bottom: 16px;
+  right: 16px;
+  width: 320px;
+  padding: 16px;
+}
+
+#bplane-canvas {
+  width: 288px;
+  height: 200px;
+  background: rgba(0, 0, 0, 0.5);
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: block;
+}
+
+.risk-readout {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  font-family: var(--font-mono);
+}
+
+.risk-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent-green);
+}
+
+.risk-val.high {
+  color: var(--accent-red);
+}
+
+.risk-val.med {
+  color: var(--accent-amber);
+}
+
+/* Dedicated Action Timeline / Maneuver Sequence Table (Bottom Middle) */
+#maneuver-table-panel {
+  bottom: 16px;
+  left: 352px;
+  right: 352px;
+  max-height: 220px;
+  padding: 14px 18px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#maneuver-table-container {
+  overflow-y: auto;
+  max-height: 160px;
+  margin-top: 8px;
+}
+
+#maneuver-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+#maneuver-table th {
+  text-align: left;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--panel-border);
+  padding: 6px 8px;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  background: var(--panel-bg);
+}
+
+#maneuver-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+#maneuver-table tr:hover {
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.burn-chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 10px;
+}
+
+.burn-chip.along-track {
+  background: rgba(56, 189, 248, 0.2);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.burn-chip.radial {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--accent-amber);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.burn-chip.cross-track {
+  background: rgba(168, 85, 247, 0.2);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.4);
+}
+
+/* Encounter Summary Outcome Modal Card */
+#encounter-summary-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 440px;
+  padding: 24px;
+  background: rgba(10, 16, 30, 0.95);
+  border: 1px solid var(--accent-green);
+  box-shadow: 0 0 40px rgba(34, 197, 94, 0.35);
+  text-align: center;
+  z-index: 100;
+}
+
+.summary-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: var(--accent-green);
+  margin-bottom: 16px;
+  text-transform: uppercase;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  margin-bottom: 16px;
+}
+
+.summary-stat-box {
+  background: rgba(255, 255, 255, 0.04);
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+

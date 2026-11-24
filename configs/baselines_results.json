@@ -1,0 +1,58 @@
+{
+  "Passive (No-Maneuver)": {
+    "policy_name": "PassivePolicy",
+    "num_episodes": 250,
+    "collision_rate_percent": 0.0,
+    "success_rate_percent": 100.0,
+    "mean_miss_distance_m": 992.0119370144246,
+    "std_miss_distance_m": 2464.7865401970694,
+    "median_miss_distance_m": 160.73602362295082,
+    "mean_delta_v_spent_mps": 0.0,
+    "p95_delta_v_spent_mps": 0.0,
+    "mean_pc_at_tca": 0.0305633942486583,
+    "mean_fuel_remaining_percent": 100.0,
+    "elapsed_seconds": 48.29190130000006
+  },
+  "Optimal B-Plane Deflection": {
+    "policy_name": "OptimalBPlanePolicy",
+    "num_episodes": 250,
+    "collision_rate_percent": 0.0,
+    "success_rate_percent": 100.0,
+    "mean_miss_distance_m": 1116.844589444291,
+    "std_miss_distance_m": 2424.488528609207,
+    "median_miss_distance_m": 473.55042617077333,
+    "mean_delta_v_spent_mps": 0.7888464421242993,
+    "p95_delta_v_spent_mps": 2.036945155564544,
+    "mean_pc_at_tca": 0.0013796810756242612,
+    "mean_fuel_remaining_percent": 99.81726592791023,
+    "elapsed_seconds": 46.40160670000023
+  },
+  "Threshold-Pc Heuristic": {
+    "policy_name": "ThresholdPcPolicy",
+    "num_episodes": 250,
+    "collision_rate_percent": 0.0,
+    "success_rate_percent": 100.0,
+    "mean_miss_distance_m": 1126.047475249601,
+    "std_miss_distance_m": 2422.2550937366223,
+    "median_miss_distance_m": 480.7547574140542,
+    "mean_delta_v_spent_mps": 0.7483461433764864,
+    "p95_delta_v_spent_mps": 2.0398389993701938,
+    "mean_pc_at_tca": 0.0018150345610365311,
+    "mean_fuel_remaining_percent": 99.82664772510249,
+    "elapsed_seconds": 50.18553250000059
+  },
+  "CW-MPC Receding Horizon": {
+    "policy_name": "CWMPCBaselinePolicy",
+    "num_episodes": 250,
+    "collision_rate_percent": 0.0,
+    "success_rate_percent": 100.0,
+    "mean_miss_distance_m": 992.9411074369332,
+    "std_miss_distance_m": 2464.420470520122,
+    "median_miss_distance_m": 160.73602362295082,
+    "mean_delta_v_spent_mps": 0.4391232933056581,
+    "p95_delta_v_spent_mps": 1.9964738750486417,
+    "mean_pc_at_tca": 0.03347381391031213,
+    "mean_fuel_remaining_percent": 99.89827727307053,
+    "elapsed_seconds": 93.47678220000034
+  }
+}

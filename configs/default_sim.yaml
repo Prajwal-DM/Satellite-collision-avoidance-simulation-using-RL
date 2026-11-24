@@ -1,0 +1,48 @@
+# Master Simulation & Astrodynamics Configuration
+# Units: SI (m, s, kg, rad)
+
+simulation:
+  central_body: "Earth"
+  mu: 3.986004418e14        # m^3 / s^2
+  radius_equatorial: 6378137.0 # m
+  j2: 1.08262668e-3
+  omega_earth: 7.2921159e-5 # rad / s
+  default_step_dt_s: 5.0
+  max_simulation_steps: 200
+
+spacecraft:
+  dry_mass_kg: 400.0
+  initial_fuel_mass_kg: 100.0
+  drag_area_m2: 4.0
+  drag_coefficient: 2.2
+  srp_area_m2: 4.0
+  reflectivity_cr: 1.3
+  collision_radius_m: 2.0
+
+propulsion:
+  max_thrust_n: 20.0
+  isp_s: 220.0
+  min_impulse_bit_s: 0.05
+  pointing_error_std_rad: 0.005 # ~0.28 deg
+  thrust_magnitude_error_std: 0.02 # 2%
+  max_delta_v_step_mps: 2.0
+
+sensor:
+  type: "radar"
+  range_noise_std_m: 4.0
+  range_rate_noise_std_mps: 0.15
+  angle_noise_std_rad: 0.0008
+  max_range_m: 200000.0
+  fov_azimuth_deg: 120.0
+  fov_elevation_deg: 120.0
+  latency_s: 0.0
+  dropout_probability: 0.01
+
+estimation:
+  process_noise_acc_spectral_density: 1.0e-5 # m^2 / s^3
+  initial_pos_uncertainty_m: 80.0
+  initial_vel_uncertainty_mps: 1.5
+
+risk:
+  acceptable_collision_probability: 1.0e-4
+  safe_miss_distance_m: 60.0

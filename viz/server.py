@@ -1,0 +1,206 @@
+"""
+FastAPI Simulation Streaming and Telemetry Server for 3D Visualizer.
+
+Provides REST and WebSocket endpoints for real-time simulation streaming,
+interactive policy evaluation, and pre-computed episode replay.
+"""
+
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent.resolve()))
+
+import json
+import numpy as np
+from fastapi import FastAPI, WebSocket, Query
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from stable_baselines3 import PPO, SAC
+
+from envs.asteroid_dodger_env import AsteroidDodgerEnv
+from agents.baselines import (
+    PassivePolicy,
+    OptimalBPlanePolicy,
+    ThresholdPcPolicy,
+    CWMPCBaselinePolicy,
+)
+from agents.evaluate import RLAgentPolicyWrapper
+from viz.telemetry_logger import TelemetryLogger
+
+app = FastAPI(title="Asteroid Dodger 3D Visualization Server")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+STATIC_DIR = Path(__file__).parent / "static"
+DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Cache loaded policies
+_POLICY_CACHE = {}
+
+
+def get_policy(policy_name: str):
+    if policy_name in _POLICY_CACHE:
+        return _POLICY_CACHE[policy_name]
+
+    if policy_name == "passive":
+        pol = PassivePolicy()
+    elif policy_name == "optimal_bplane":
+        pol = OptimalBPlanePolicy()
+    elif policy_name == "threshold_pc":
+        pol = ThresholdPcPolicy(pc_threshold=1e-4)
+    elif policy_name == "cw_mpc":
+        pol = CWMPCBaselinePolicy()
+    elif policy_name == "ppo":
+        model_path = Path("agents/models/ppo_asteroid_dodger.zip")
+        if model_path.exists():
+            model = PPO.load(str(model_path))
+            pol = RLAgentPolicyWrapper(model, name="PPO Agent", is_discrete=False)
+        else:
+            pol = OptimalBPlanePolicy()
+    elif policy_name == "sac":
+        model_path = Path("agents/models/sac_asteroid_dodger.zip")
+        if model_path.exists():
+            model = SAC.load(str(model_path))
+            pol = RLAgentPolicyWrapper(model, name="SAC Agent", is_discrete=False)
+        else:
+            pol = OptimalBPlanePolicy()
+    else:
+        pol = OptimalBPlanePolicy()
+
+    _POLICY_CACHE[policy_name] = pol
+    return pol
+
+
+def generate_episode_telemetry(
+    policy_name: str = "ppo",
+    seed: int = 42,
+    regime: str = "extended",
+    use_realistic_sensor: bool = True,
+    out_filepath: Optional[str] = None,
+) -> dict:
+    """Runs a complete episode with realistic sensor least-count and extended horizon."""
+    pol = get_policy(policy_name)
+    env = AsteroidDodgerEnv(
+        discrete_actions=False,
+        regime=regime,
+        use_realistic_sensor=use_realistic_sensor,
+    )
+    logger = TelemetryLogger(scenario_name=f"{policy_name.upper()}_{regime.upper()}_{seed}")
+
+    opts = {
+        "regime": regime,
+        "use_realistic_sensor": use_realistic_sensor,
+        "extended_warning": (regime in ("extended", "strategic_realistic")),
+    }
+    obs, info = env.reset(seed=seed, options=opts)
+    if hasattr(pol, "reset"):
+        pol.reset()
+
+    terminated = False
+    truncated = False
+
+    while not (terminated or truncated):
+        if hasattr(pol, "act"):
+            action = pol.act(obs, info)
+        elif hasattr(pol, "compute_action"):
+            action = pol.compute_action(obs, info)
+        else:
+            action = pol(obs)
+        r_sat = env._y_coupled[0:3].copy()
+        v_sat = env._y_coupled[3:6].copy()
+        m_sat = float(env._y_coupled[6])
+        r_ast = env._y_coupled[7:10].copy()
+        v_ast = env._y_coupled[10:13].copy()
+
+        # Step
+        obs, reward, terminated, truncated, info = env.step(action)
+
+        dv_spent = float(info.get("delta_v_spent_mps", 0.0))
+        is_firing = dv_spent > 1e-4
+
+        logger.record_step(
+            sim_time_s=env._current_sim_time,
+            dt_s=env.step_dt_s,
+            r_sat_eci=r_sat,
+            v_sat_eci=v_sat,
+            m_sat_kg=m_sat,
+            m_fuel_kg=env.thruster.fuel_mass_kg,
+            remaining_dv_mps=env.thruster.remaining_delta_v,
+            r_nominal_eci=env._r_sat_nominal,
+            r_ast_eci=r_ast,
+            v_ast_eci=v_ast,
+            ast_radius_m=env.scenario_params.asteroid_radius_m,
+            ast_mass_kg=env.scenario_params.asteroid_mass_kg,
+            x_est_lvlh=env.ekf.x,
+            P_est_6x6=env.ekf.P,
+            b_plane_geom=env._latest_b_plane_geom,
+            pc_value=env._latest_pc,
+            tca_s=env._tca_target_time,
+            time_to_tca_s=info.get("time_to_tca_s", 0.0),
+            action_executed_lvlh=env._decode_action(action) if dv_spent > 1e-4 else np.zeros(3),
+            dv_magnitude_mps=dv_spent,
+            is_firing=is_firing,
+            burn_reason=f"Maneuver: Pc={env._latest_pc:.2e}",
+        )
+
+    out_file = Path(out_filepath) if out_filepath else (DATA_DIR / "latest_episode.json")
+    logger.export_json(str(out_file))
+
+    with open(out_file, "r") as f:
+        return json.load(f)
+
+
+@app.get("/api/replay_data")
+def get_replay_data():
+    latest_file = DATA_DIR / "latest_episode.json"
+    if not latest_file.exists():
+        return generate_episode_telemetry(policy_name="optimal_bplane", seed=42)
+    with open(latest_file, "r") as f:
+        return json.load(f)
+
+
+@app.get("/api/run_episode")
+def run_episode(
+    policy: str = Query("ppo"),
+    seed: Optional[int] = Query(None),
+    regime: str = Query("extended"),
+    sensor: str = Query("rvs3000"),
+):
+    rng_seed = seed if seed is not None else int(np.random.randint(0, 100000))
+    use_rvs = (sensor == "rvs3000")
+    data = generate_episode_telemetry(
+        policy_name=policy,
+        seed=rng_seed,
+        regime=regime,
+        use_realistic_sensor=use_rvs,
+    )
+    return JSONResponse(content=data)
+
+
+# Mount static assets
+app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8080):
+    import uvicorn
+    # Generate initial telemetry episode if none exists
+    latest_file = DATA_DIR / "latest_episode.json"
+    if not latest_file.exists():
+        generate_episode_telemetry(policy_name="optimal_bplane", seed=42)
+    print(f"Starting Visualization Server at http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    run_server()
