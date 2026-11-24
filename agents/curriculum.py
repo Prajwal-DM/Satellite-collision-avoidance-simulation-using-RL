@@ -23,7 +23,7 @@ class CurriculumCallback(BaseCallback):
     ):
         super().__init__(verbose)
         self.curriculum_dict = curriculum_dict
-        self.current_stage = 1
+        self.current_stage = 0
 
         # Parse stages from config
         self.stages = []
@@ -55,8 +55,8 @@ class CurriculumCallback(BaseCallback):
                 if self.current_stage != stage_idx:
                     self.current_stage = stage_idx
                     if self.verbose > 0:
-                        print(f"\n[Curriculum] Advancing to Stage {stage_idx} at step {self.num_timesteps}: {desc}")
-                        print(f"             Warning horizon: {t_warn[0]:.0f} - {t_warn[1]:.0f} s, Noise scale: {noise_scale:.1f}x")
+                        print(f"\n[Curriculum] Advancing to Stage {stage_idx} at step {self.num_timesteps}: {desc}", flush=True)
+                        print(f"             Warning horizon: {t_warn[0]:.0f} - {t_warn[1]:.0f} s, Noise scale: {noise_scale:.1f}x", flush=True)
                     
                     if hasattr(self.training_env, "env_method"):
                         self.training_env.env_method(

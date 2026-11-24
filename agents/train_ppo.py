@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.resolve()))
 import gymnasium as gym
 import numpy as np
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback
 
 from envs.asteroid_dodger_env import AsteroidDodgerEnv
@@ -48,14 +48,14 @@ def train_ppo(
     discrete: bool = False,
     output_model_path: str = "agents/models/ppo_asteroid_dodger.zip",
     seed: int = 42,
-    num_envs: int = 4,
+    num_envs: int = 6,
 ):
-    print("=" * 70)
-    print("   PPO TRAINING: Autonomous Collision Avoidance")
-    print(f"   Covariance in Obs: {include_covariance}")
-    print(f"   Discrete Actions:  {discrete}")
-    print(f"   Model Output:      {output_model_path}")
-    print("=" * 70)
+    print("=" * 70, flush=True)
+    print("   PPO TRAINING: Autonomous Collision Avoidance", flush=True)
+    print(f"   Covariance in Obs: {include_covariance}", flush=True)
+    print(f"   Discrete Actions:  {discrete}", flush=True)
+    print(f"   Model Output:      {output_model_path}", flush=True)
+    print("=" * 70, flush=True)
 
     # Load configuration
     cfg = {}
@@ -68,7 +68,10 @@ def train_ppo(
 
     # Create vectorized environments
     env_fns = [make_env(i, seed=seed, include_covariance=include_covariance, discrete=discrete) for i in range(num_envs)]
-    vec_env = DummyVecEnv(env_fns)
+    if num_envs > 1:
+        vec_env = SubprocVecEnv(env_fns)
+    else:
+        vec_env = DummyVecEnv(env_fns)
 
     # Curriculum callback
     curriculum_cb = CurriculumCallback(curriculum_dict=curriculum_cfg, verbose=1)
@@ -98,7 +101,7 @@ def train_ppo(
         verbose=1,
     )
 
-    print(f"[Training] Beginning PPO training for {timesteps} timesteps across {num_envs} environments...")
+    print(f"[Training] Beginning PPO training for {timesteps} timesteps across {num_envs} environments...", flush=True)
     model.learn(
         total_timesteps=timesteps,
         callback=curriculum_cb,
@@ -108,7 +111,7 @@ def train_ppo(
     # Ensure output directory exists
     os.makedirs(os.path.dirname(output_model_path), exist_ok=True)
     model.save(output_model_path)
-    print(f"\n[Success] PPO Model successfully saved to: {output_model_path}")
+    print(f"\n[Success] PPO Model successfully saved to: {output_model_path}", flush=True)
 
     vec_env.close()
     return model
@@ -122,7 +125,7 @@ if __name__ == "__main__":
     parser.add_argument("--discrete", action="store_true", help="Use discrete action space")
     parser.add_argument("--output", type=str, default=None)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--num-envs", type=int, default=4)
+    parser.add_argument("--num-envs", type=int, default=6)
     args = parser.parse_args()
 
     include_cov = not args.no_cov
