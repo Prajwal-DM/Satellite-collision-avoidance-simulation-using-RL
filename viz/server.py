@@ -195,6 +195,11 @@ def generate_episode_telemetry(
     truncated = False
 
     while not (terminated or truncated):
+        # Adjust dt if the next step would overshoot TCA, so a frame lands exactly at TCA
+        time_left_to_tca = env._tca_target_time - env._current_sim_time
+        if 0.1 < time_left_to_tca < env.step_dt_s:
+            env.step_dt_s = time_left_to_tca
+
         if hasattr(pol, "act"):
             action = pol.act(obs, info)
         elif hasattr(pol, "compute_action"):
@@ -233,8 +238,63 @@ def generate_episode_telemetry(
             burn_reason=f"Maneuver: Pc={env._latest_pc:.2e}",
         )
 
-    # Compute unmitigated passive trajectory (no action taken)
-    total_passive_steps = max(len(logger.frames), int(np.ceil((env._tca_target_time + 30.0) / env.step_dt_s)))
+    # Continue post-TCA flyby propagation for 90 seconds (debris visibly flies past and recedes)
+    post_tca_duration_s = 90.0
+    post_step_dt = 3.0
+    post_steps = int(np.ceil(post_tca_duration_s / post_step_dt))
+
+    y_post = env._y_coupled.copy()
+    y_post_nom = env._y_coupled_nominal.copy() if env._y_coupled_nominal is not None else y_post.copy()
+    t_post = env._current_sim_time
+
+    for _ in range(post_steps):
+        t_next, y_next, _ = env.propagator.step(
+            t_current=t_post,
+            dt=post_step_dt,
+            y_current=y_post,
+            commanded_thrust_lvlh=np.zeros(3),
+            rng=env.np_random,
+            apply_noise=False,
+        )
+        _, y_nom_next, _ = env.propagator.step(
+            t_current=t_post,
+            dt=post_step_dt,
+            y_current=y_post_nom,
+            commanded_thrust_lvlh=np.zeros(3),
+            rng=env.np_random,
+            apply_noise=False,
+        )
+        t_post = t_next
+        y_post = y_next
+        y_post_nom = y_nom_next
+
+        logger.record_step(
+            sim_time_s=t_post,
+            dt_s=post_step_dt,
+            r_sat_eci=y_post[0:3].copy(),
+            v_sat_eci=y_post[3:6].copy(),
+            m_sat_kg=float(y_post[6]),
+            m_fuel_kg=env.thruster.fuel_mass_kg,
+            remaining_dv_mps=env.thruster.remaining_delta_v,
+            r_nominal_eci=y_post_nom[0:3].copy(),
+            r_ast_eci=y_post[7:10].copy(),
+            v_ast_eci=y_post[10:13].copy(),
+            ast_radius_m=env.scenario_params.asteroid_radius_m,
+            ast_mass_kg=env.scenario_params.asteroid_mass_kg,
+            x_est_lvlh=env.ekf.x,
+            P_est_6x6=env.ekf.P,
+            b_plane_geom=env._latest_b_plane_geom,
+            pc_value=env._latest_pc,
+            tca_s=env._tca_target_time,
+            time_to_tca_s=0.0,
+            action_executed_lvlh=np.zeros(3),
+            dv_magnitude_mps=0.0,
+            is_firing=False,
+            burn_reason="Post-Encounter Flyby (Coasting)",
+        )
+
+    # Compute unmitigated passive trajectory (no action taken) across entire encounter + flyby
+    total_passive_steps = len(logger.frames)
     passive_orbit, passive_min_d = compute_passive_trajectory(
         env.scenario_params,
         total_steps=total_passive_steps,

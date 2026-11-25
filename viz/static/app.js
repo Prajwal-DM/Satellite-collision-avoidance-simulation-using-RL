@@ -644,59 +644,83 @@ function animate(timestamp) {
   requestAnimationFrame(animate);
 
   const now = timestamp || performance.now();
-  const deltaRealSec = Math.min(0.2, (now - lastRenderTime) / 1000.0);
+  const deltaRealSec = Math.min(0.1, (now - lastRenderTime) / 1000.0);
   lastRenderTime = now;
 
   if (telemetryFrames.length > 0 && isPlaying) {
     const frame = telemetryFrames[currentFrameIdx];
-    const frameDt = (frame && frame.dt_s) ? frame.dt_s : 5.0;
-
-    // Auto Slow-Motion near TCA
-    let activeSpeed = playbackSpeed;
-    if (frame && frame.encounter.time_to_tca_s < 30.0 && frame.encounter.time_to_tca_s > 0) {
-      activeSpeed = Math.min(playbackSpeed, 0.25);
-    }
+    const frameDt = (frame && frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
+    const activeSpeed = playbackSpeed; // strictly user-selected speed (zero artificial auto-freeze!)
 
     frameTimeAccumulator += deltaRealSec * activeSpeed;
-    if (frameTimeAccumulator >= frameDt) {
-      const stepsToAdvance = Math.floor(frameTimeAccumulator / frameDt);
-      frameTimeAccumulator -= stepsToAdvance * frameDt;
-      for (let s = 0; s < stepsToAdvance; s++) {
-        if (currentFrameIdx >= telemetryFrames.length - 1) {
-          // Continuous seamless loop with ZERO pause! Runs continuously until user clicks PAUSE
-          currentFrameIdx = 0;
-        } else {
-          currentFrameIdx++;
-        }
+    while (frameTimeAccumulator >= frameDt) {
+      frameTimeAccumulator -= frameDt;
+      if (currentFrameIdx >= telemetryFrames.length - 1) {
+        // Continuous seamless loop: never stops or pauses until user explicitly clicks PAUSE
+        currentFrameIdx = 0;
+      } else {
+        currentFrameIdx++;
       }
-      updateSimulationFrame();
     }
+
+    const nextFrame = telemetryFrames[currentFrameIdx];
+    const nextDt = (nextFrame && nextFrame.dt_s && nextFrame.dt_s > 0) ? nextFrame.dt_s : 5.0;
+    const alpha = Math.max(0.0, Math.min(1.0, frameTimeAccumulator / nextDt));
+
+    // Continuous buttery-smooth 60 FPS update with sub-frame interpolation
+    updateSimulationFrame(alpha);
   }
 
   controls.update();
   renderer.render(scene, camera);
 }
 
-function updateSimulationFrame() {
-  const frame = telemetryFrames[currentFrameIdx];
-  if (!frame) return;
+function updateSimulationFrame(alpha = 0.0) {
+  if (telemetryFrames.length === 0) return;
+  const f0 = telemetryFrames[currentFrameIdx];
+  if (!f0) return;
+  const nextIdx = (currentFrameIdx < telemetryFrames.length - 1) ? currentFrameIdx + 1 : 0;
+  const f1 = telemetryFrames[nextIdx];
 
-  // 1. Satellite Position
-  const satPos = frame.satellite.r_eci;
-  const satX = satPos[0] * SCALE_COSMIC;
-  const satY = satPos[1] * SCALE_COSMIC;
-  const satZ = satPos[2] * SCALE_COSMIC;
+  // 1. Satellite Position & Orientation (Smooth 60 FPS interpolation)
+  const satPos0 = f0.satellite.r_eci;
+  const satPos1 = f1.satellite.r_eci;
+  const satR = [
+    satPos0[0] + (satPos1[0] - satPos0[0]) * alpha,
+    satPos0[1] + (satPos1[1] - satPos0[1]) * alpha,
+    satPos0[2] + (satPos1[2] - satPos0[2]) * alpha,
+  ];
+  const satX = satR[0] * SCALE_COSMIC;
+  const satY = satR[1] * SCALE_COSMIC;
+  const satZ = satR[2] * SCALE_COSMIC;
   satGroup.position.set(satX, satY, satZ);
 
   // Orient satellite along velocity
-  const satVel = frame.satellite.v_eci;
-  const vNorm = Math.sqrt(satVel[0]**2 + satVel[1]**2 + satVel[2]**2);
+  const satVel0 = f0.satellite.v_eci;
+  const satVel1 = f1.satellite.v_eci;
+  const satVelX = satVel0[0] + (satVel1[0] - satVel0[0]) * alpha;
+  const satVelY = satVel0[1] + (satVel1[1] - satVel0[1]) * alpha;
+  const satVelZ = satVel0[2] + (satVel1[2] - satVel0[2]) * alpha;
+  const vNorm = Math.sqrt(satVelX * satVelX + satVelY * satVelY + satVelZ * satVelZ);
   if (vNorm > 0) {
-    satGroup.lookAt(satX + satVel[0], satY + satVel[1], satZ + satVel[2]);
+    satGroup.lookAt(satX + satVelX, satY + satVelY, satZ + satVelZ);
   }
 
-  // 2. Asteroid Position & Distance Scaling
-  const astVis = getAsteroidVisualPosition(frame);
+  // 2. Asteroid Position & Distance Scaling (Smooth 60 FPS interpolation)
+  const astPos0 = f0.asteroid.r_eci;
+  const astPos1 = f1.asteroid.r_eci;
+  const astR = [
+    astPos0[0] + (astPos1[0] - astPos0[0]) * alpha,
+    astPos0[1] + (astPos1[1] - astPos0[1]) * alpha,
+    astPos0[2] + (astPos1[2] - astPos0[2]) * alpha,
+  ];
+
+  const dx = astR[0] - satR[0];
+  const dy = astR[1] - satR[1];
+  const dz = astR[2] - satR[2];
+  const physicalDistM = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+  const astVis = getAsteroidVisualPositionFromCoords(satR, astR, f0);
   const astX = astVis.x;
   const astY = astVis.y;
   const astZ = astVis.z;
@@ -704,7 +728,7 @@ function updateSimulationFrame() {
   asteroidMesh.rotation.y += 0.008;
 
   // 3. 3-Sigma Covariance Ellipsoid (scales smoothly around debris sphere)
-  const ellData = frame.estimation.ellipsoid_3sigma;
+  const ellData = f0.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
     covEllipsoidMesh.position.set(astX, astY, astZ);
     const sx = Math.max(0.6, Math.min(3.5, ellData.semi_axes[0] * 0.04));
@@ -714,26 +738,26 @@ function updateSimulationFrame() {
   }
 
   // 4. Dynamic Volumetric 3D Acceleration Arrow & Thruster Burn Visualization
-  const isFiring = frame.action.is_firing;
+  const isFiring = f0.action.is_firing;
   const banner = document.getElementById('maneuver-banner');
   const arrowMode = document.getElementById('select-arrow-mode') ? document.getElementById('select-arrow-mode').value : 'auto';
 
   // Extract exact 3D thrust / acceleration direction in ECI
   let tDir = new THREE.Vector3(0, 1, 0);
-  if (frame.action.thrust_dir_eci && (Math.abs(frame.action.thrust_dir_eci[0]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[1]) > 1e-4 || Math.abs(frame.action.thrust_dir_eci[2]) > 1e-4)) {
-    tDir.set(frame.action.thrust_dir_eci[0], frame.action.thrust_dir_eci[1], frame.action.thrust_dir_eci[2]).normalize();
-  } else if (frame.satellite.v_eci) {
-    tDir.set(frame.satellite.v_eci[0], frame.satellite.v_eci[1], frame.satellite.v_eci[2]).normalize();
+  if (f0.action.thrust_dir_eci && (Math.abs(f0.action.thrust_dir_eci[0]) > 1e-4 || Math.abs(f0.action.thrust_dir_eci[1]) > 1e-4 || Math.abs(f0.action.thrust_dir_eci[2]) > 1e-4)) {
+    tDir.set(f0.action.thrust_dir_eci[0], f0.action.thrust_dir_eci[1], f0.action.thrust_dir_eci[2]).normalize();
+  } else if (f0.satellite.v_eci) {
+    tDir.set(f0.satellite.v_eci[0], f0.satellite.v_eci[1], f0.satellite.v_eci[2]).normalize();
   }
 
   // Calculate acceleration magnitude (m/s²) = Delta-V / dt
-  const dt = (frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
-  const accelMag = isFiring ? (frame.action.dv_magnitude_mps / dt) : 0.0;
+  const dt = (f0.dt_s && f0.dt_s > 0) ? f0.dt_s : 5.0;
+  const accelMag = isFiring ? (f0.action.dv_magnitude_mps / dt) : 0.0;
 
   // Resolve human-readable LVLH coordinate direction
   let dirDesc = "COASTING";
-  if (frame.action.dv_executed_lvlh) {
-    const [dr, dv, dh] = frame.action.dv_executed_lvlh;
+  if (f0.action.dv_executed_lvlh) {
+    const [dr, dv, dh] = f0.action.dv_executed_lvlh;
     const parts = [];
     if (Math.abs(dv) > 0.05) parts.push(dv > 0 ? "+V (Along-Track)" : "-V (Retrograde)");
     if (Math.abs(dr) > 0.05) parts.push(dr > 0 ? "+R (Radial Out)" : "-R (Radial In)");
@@ -746,7 +770,7 @@ function updateSimulationFrame() {
     lastBurnInfo = {
       dir: tDir.clone(),
       accelMag: accelMag,
-      dv: frame.action.dv_magnitude_mps,
+      dv: f0.action.dv_magnitude_mps,
       dirDesc: dirDesc,
       frameIdx: currentFrameIdx,
     };
@@ -758,17 +782,14 @@ function updateSimulationFrame() {
       banner.innerHTML = `🚀 EVASIVE ACCELERATION ACTIVE ➔ [${dirDesc}]`;
     }
 
-    // 1. Orient and position 3D Sleek Line Acceleration Arrow directly outward from satellite
-    // Length directly depicts the burn value (slender line, slightly thicker than trajectory line)
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
-      const burnVal = frame.action.dv_magnitude_mps || 0.0;
+      const burnVal = f0.action.dv_magnitude_mps || 0.0;
       const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + burnVal * 0.9));
       accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
 
-    // 2. Orient exhaust plume in opposite direction (Newton's 3rd Law: exhaust shoots backward)
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
       const plumePos = new THREE.Vector3(satX - tDir.x * 0.65, satY - tDir.y * 0.65, satZ - tDir.z * 0.65);
@@ -781,9 +802,7 @@ function updateSimulationFrame() {
     if (banner) banner.style.display = 'none';
     if (plumeMesh) plumeMesh.material.opacity = 0.0;
 
-    // Check persistence / smooth fading decay
     if (lastBurnInfo && arrowMode === 'persistent') {
-      // Keep pointing along the last executed burn vector anchored to current satellite position
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
         const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + lastBurnInfo.dv * 0.9));
@@ -791,7 +810,6 @@ function updateSimulationFrame() {
         accelArrowGroup.setOpacity(0.85);
       }
     } else if (lastBurnInfo && (currentFrameIdx - lastBurnInfo.frameIdx) <= 25 && (currentFrameIdx >= lastBurnInfo.frameIdx)) {
-      // Smooth decay over 25 frames (~125s sim time) so the user has ample time to observe the burn direction
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
@@ -804,47 +822,39 @@ function updateSimulationFrame() {
     }
   }
 
-  // 5. Update Orbit Trails
-  updateTrails(currentFrameIdx);
+  // 5. Update Orbit Trails (with current interpolated coordinates)
+  updateTrails(currentFrameIdx, satX, satY, satZ, astX, astY, astZ);
 
   // 6. Camera Tracking
   updateCamera(satX, satY, satZ, astX, astY, astZ);
 
   // 7. Update 2D Insets (Radar & B-Plane)
-  renderRadarCanvas(frame);
-  renderBPlaneCanvas(frame);
+  renderRadarCanvas(f0, physicalDistM);
+  renderBPlaneCanvas(f0);
 
-  // 8. Update HUD Metrics
-  updateHUD(frame);
-
-  // Frame advancement is handled in animate() synchronized to wall-clock time
+  // 8. Update HUD Metrics (with continuous sub-frame interpolated range & TCA)
+  const timeToTcaInterp = Math.max(0.0, f0.encounter.time_to_tca_s + (f1.encounter.time_to_tca_s - f0.encounter.time_to_tca_s) * alpha);
+  updateHUD(f0, physicalDistM, timeToTcaInterp);
 }
 
 /**
- * Resolves the 3D visual position of the debris sphere in the scene.
- * In orbital macro-scale (100km per unit), a 1.2km avoidance dodge (0.012 units) would cause
- * the visible spacecraft and asteroid meshes to artificially penetrate and overlap.
- * This physically honest projection scales encounter clearance against the true hard-body keep-out
- * boundary (15m = visual contact, >15m = clear visible miss, <15m = visual crash),
- * while preserving 100% of the true 3D line-of-sight unit vector direction in ECI.
+ * Resolves the 3D visual position of the debris sphere from arbitrary ECI coordinates.
+ * Anchored to the physical collision radius with smooth power-law scaling.
  */
-function getAsteroidVisualPosition(frame) {
-  const satPos = frame.satellite.r_eci;
+function getAsteroidVisualPositionFromCoords(satPos, astPos, frame) {
   const satX = satPos[0] * SCALE_COSMIC;
   const satY = satPos[1] * SCALE_COSMIC;
   const satZ = satPos[2] * SCALE_COSMIC;
 
-  const astPos = frame.asteroid.r_eci;
   const dx = astPos[0] - satPos[0];
   const dy = astPos[1] - satPos[1];
   const dz = astPos[2] - satPos[2];
   const physicalDistM = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
-  const hardRadiusM = (frame.b_plane && frame.b_plane.hard_body_radius_m > 0)
+  const hardRadiusM = (frame && frame.b_plane && frame.b_plane.hard_body_radius_m > 0)
     ? frame.b_plane.hard_body_radius_m
-    : (2.0 + (frame.asteroid ? (frame.asteroid.radius_m || 6.5) : 6.5));
+    : (2.0 + (frame && frame.asteroid ? (frame.asteroid.radius_m || 6.5) : 6.5));
 
-  // Combined visual collision radius: satellite half-span (1.2) + debris sphere radius (0.5) = 1.7 units
   const visualCollisionRadius = 1.7;
 
   if (physicalDistM > 1e-4) {
@@ -852,7 +862,6 @@ function getAsteroidVisualPosition(frame) {
     const dirY = dy / physicalDistM;
     const dirZ = dz / physicalDistM;
 
-    // Smooth power-law scaling anchored to physical collision radius
     const ratio = Math.max(0.02, physicalDistM / hardRadiusM);
     const visualDist = visualCollisionRadius * Math.pow(ratio, 0.45);
 
@@ -861,16 +870,25 @@ function getAsteroidVisualPosition(frame) {
   return new THREE.Vector3(satX, satY, satZ);
 }
 
-function updateTrails(idx) {
+function getAsteroidVisualPosition(frame) {
+  if (!frame) return new THREE.Vector3(0, 0, 0);
+  return getAsteroidVisualPositionFromCoords(frame.satellite.r_eci, frame.asteroid.r_eci, frame);
+}
+
+function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ) {
   const satPts = [];
   const astPts = [];
-  // Render full past trail from step 0 to idx so divergence between controlled and passive path is clear
   const startIdx = 0;
 
   for (let i = startIdx; i <= idx; i++) {
     const f = telemetryFrames[i];
     satPts.push(new THREE.Vector3(f.satellite.r_eci[0] * SCALE_COSMIC, f.satellite.r_eci[1] * SCALE_COSMIC, f.satellite.r_eci[2] * SCALE_COSMIC));
     astPts.push(getAsteroidVisualPosition(f));
+  }
+
+  if (curSatX !== undefined && curAstX !== undefined) {
+    satPts.push(new THREE.Vector3(curSatX, curSatY, curSatZ));
+    astPts.push(new THREE.Vector3(curAstX, curAstY, curAstZ));
   }
 
   satPastLine.geometry.setFromPoints(satPts);
@@ -935,7 +953,7 @@ function updateCamera(satX, satY, satZ, astX, astY, astZ) {
   }
 }
 
-function renderRadarCanvas(frame) {
+function renderRadarCanvas(frame, physicalDistM) {
   const canvas = document.getElementById('radar-canvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
@@ -964,8 +982,11 @@ function renderRadarCanvas(frame) {
   ctx.stroke();
 
   // Asteroid Blip from Azimuth & Elevation
-  const az = frame.encounter.azimuth_rad;
-  const rangeScale = Math.min(75.0, (frame.encounter.range_m / 100000.0) * 75.0);
+  const az = (frame.encounter && frame.encounter.azimuth_rad !== undefined)
+    ? frame.encounter.azimuth_rad
+    : (frame.encounter.azimuth_deg * Math.PI / 180.0);
+  const curDist = (physicalDistM !== undefined) ? physicalDistM : frame.encounter.range_m;
+  const rangeScale = Math.min(75.0, (curDist / 100000.0) * 75.0);
 
   const blipX = cx + rangeScale * Math.sin(az);
   const blipY = cy - rangeScale * Math.cos(az);
@@ -1035,10 +1056,19 @@ function renderBPlaneCanvas(frame) {
   ctx.fill();
 }
 
-function updateHUD(frame) {
+function updateHUD(frame, physicalDistM, timeToTcaInterp) {
+  const curRange = (physicalDistM !== undefined) ? physicalDistM : frame.encounter.range_m;
+  const curTca = (timeToTcaInterp !== undefined) ? timeToTcaInterp : frame.encounter.time_to_tca_s;
+
   // Radar readouts
   const rangeElem = document.getElementById('telem-range');
-  if (rangeElem) rangeElem.textContent = (frame.encounter.range_m / 1000.0).toFixed(1) + ' km';
+  if (rangeElem) {
+    if (curRange >= 1000.0) {
+      rangeElem.textContent = (curRange / 1000.0).toFixed(1) + ' km';
+    } else {
+      rangeElem.textContent = curRange.toFixed(1) + ' m';
+    }
+  }
 
   const rateElem = document.getElementById('telem-range-rate');
   if (rateElem) rateElem.textContent = (frame.encounter.range_rate_mps / 1000.0).toFixed(2) + ' km/s';
@@ -1050,7 +1080,7 @@ function updateHUD(frame) {
   }
 
   const tcaElem = document.getElementById('telem-tca');
-  if (tcaElem) tcaElem.textContent = Math.max(0, frame.encounter.time_to_tca_s).toFixed(1) + ' s';
+  if (tcaElem) tcaElem.textContent = Math.max(0, curTca).toFixed(1) + ' s';
 
   const azElElem = document.getElementById('telem-az-el');
   if (azElElem) azElElem.textContent = `${frame.encounter.azimuth_deg.toFixed(1)}° / ${frame.encounter.elevation_deg.toFixed(1)}°`;
@@ -1129,7 +1159,7 @@ function updateHUD(frame) {
   if (missElem) missElem.textContent = `${frame.b_plane.miss_distance_m.toFixed(1)} m`;
 
   // Closest encounter distance readouts (Prominently displayed in HUD)
-  runningMinControlledDist = Math.min(runningMinControlledDist, frame.encounter.range_m);
+  runningMinControlledDist = Math.min(runningMinControlledDist, curRange);
   const ctrlClosestElem = document.getElementById('telem-closest-controlled');
   if (ctrlClosestElem) {
     const controlledVal = (episodeSummary && episodeSummary.controlled_min_distance_m !== undefined)
@@ -1197,7 +1227,7 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
 
   const tWarn = regime === 'extended' ? 1200.0 : 300.0;
   const dt = regime === 'extended' ? 15.0 : 5.0;
-  const totalSteps = Math.floor(tWarn / dt);
+  const totalSteps = Math.floor((tWarn + 90.0) / dt);
 
   const alt = 550000.0 + rand() * 200000.0;
   const rEarth = 6378137.0;
@@ -1295,12 +1325,14 @@ function generateClientSideRandomEncounter(policy, regime, seed) {
       });
     }
 
-    const distToSat = timeToTca * vRel;
+    const timeDeltaFromTca = simTime - tWarn;
+    const flybyDist = (simTime <= tWarn) ? (timeToTca * vRel) : (timeDeltaFromTca * vRel);
+    const flybySign = (simTime <= tWarn) ? 1.0 : -1.0;
     const offsetM = evaded ? (450.0 + rand() * 150.0) : missDistanceTarget;
     const rAst = [
-      rSat[0] + distToSat * vRelDir[0] + offsetM * Math.cos(initTheta),
-      rSat[1] + distToSat * vRelDir[1] + offsetM * Math.sin(initTheta),
-      rSat[2] + distToSat * vRelDir[2]
+      rSat[0] + flybyDist * flybySign * vRelDir[0] + offsetM * Math.cos(initTheta),
+      rSat[1] + flybyDist * flybySign * vRelDir[1] + offsetM * Math.sin(initTheta),
+      rSat[2] + flybyDist * flybySign * vRelDir[2]
     ];
     const vAst = [
       vSat[0] - vRel * vRelDir[0],
