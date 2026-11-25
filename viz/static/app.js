@@ -1285,9 +1285,9 @@ function updateSimulationFrame(alpha = 0.0) {
   const ellData = f0.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
     covEllipsoidMesh.position.set(astX, astY, astZ);
-    const sx = Math.max(0.015, ellData.semi_axes[0] * SCALE_COSMIC * 3.0);
-    const sy = Math.max(0.015, ellData.semi_axes[1] * SCALE_COSMIC * 3.0);
-    const sz = Math.max(0.015, ellData.semi_axes[2] * SCALE_COSMIC * 3.0);
+    const sx = Math.max(0.002, ellData.semi_axes[0] * SCALE_COSMIC);
+    const sy = Math.max(0.002, ellData.semi_axes[1] * SCALE_COSMIC);
+    const sz = Math.max(0.002, ellData.semi_axes[2] * SCALE_COSMIC);
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
