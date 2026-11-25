@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>Autonomous Satellite Collision Avoidance Simulator</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
   <!-- Three.js and OrbitControls via CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -32,8 +35,8 @@
         <span id="play-pause-icon">⏸</span> <span id="play-pause-text">PAUSE</span>
       </button>
 
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="telem-label">SPEED:</span>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span class="telem-label">SPD:</span>
         <select id="select-speed">
           <option value="0.5">0.5x</option>
           <option value="1.0" selected>1.0x (Realtime)</option>
@@ -44,7 +47,7 @@
         </select>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 8px;">
+      <div style="display: flex; align-items: center; gap: 6px;">
         <span class="telem-label">POLICY:</span>
         <select id="select-policy">
           <option value="ppo" selected>RL: PPO Agent</option>
@@ -56,8 +59,8 @@
         </select>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="telem-label">CAMERA:</span>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span class="telem-label">CAM:</span>
         <select id="select-camera">
           <option value="chase" selected>Chase (Satellite)</option>
           <option value="encounter">Encounter View</option>
@@ -66,16 +69,16 @@
         </select>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="telem-label">ACCEL ARROW:</span>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span class="telem-label">ARROW:</span>
         <select id="select-arrow-mode" title="Control visibility of the 3D acceleration vector arrow">
           <option value="auto" selected>Active & Fade</option>
           <option value="persistent">Always Visible</option>
         </select>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="telem-label">COLLISION PROB (Pc):</span>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span class="telem-label">Pc TARGET:</span>
         <select id="select-pc-target" title="Select target collision probability range">
           <option value="10-40" selected>10% – 40% (Target)</option>
           <option value="10-20">10% – 20%</option>
@@ -86,12 +89,12 @@
       </div>
 
       <span class="badge" id="seed-badge" style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-gold); border-color: rgba(234, 179, 8, 0.4);">SEED: 42</span>
-      <button class="btn" id="btn-new-scenario">🔄 NEW ENCOUNTER</button>
+      <button class="btn" id="btn-new-scenario">🔄 NEW</button>
     </div>
   </div>
 
   <!-- Trajectory HUD Legend -->
-  <div id="trajectory-legend" class="hud-panel" style="position: absolute; top: 58px; left: 16px; padding: 6px 14px; display: flex; align-items: center; gap: 16px; font-size: 11px; z-index: 10; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px;">
+  <div id="trajectory-legend" class="hud-panel" style="position: absolute; top: 80px; left: 16px; padding: 6px 14px; display: flex; align-items: center; gap: 16px; font-size: 11px; z-index: 10; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px;">
     <div style="display: flex; align-items: center; gap: 6px;">
       <span style="display: inline-block; width: 20px; height: 3px; background: #38bdf8; border-radius: 2px;"></span>
       <span style="color: #38bdf8; font-weight: 600;">CONTROLLED PATH (<span id="legend-policy-name">PPO</span>)</span>
@@ -109,10 +112,55 @@
   <!-- Approach Radar / Sky-Dome Panel (Top-Right) -->
   <div id="radar-panel" class="hud-panel">
     <div class="panel-header">
-      <span>APPROACH SKY-DOME</span>
+      <span style="display: flex; align-items: center; gap: 6px;">
+        <span>🔭 APPROACH SKY-DOME COMPARISON</span>
+      </span>
       <span id="telem-range-rate" style="color: var(--accent-cyan);">-- km/s</span>
     </div>
-    <canvas id="radar-canvas"></canvas>
+
+    <!-- Dual Comparative Approach Sky-Domes Side-by-Side -->
+    <div class="dual-radar-container">
+      <!-- Left: Passive (No Action) Sky-Dome -->
+      <div class="radar-sub-panel passive">
+        <div class="radar-sub-header">
+          <span style="color: #ef4444; font-weight: 700;">NO ACTION</span>
+          <span class="dome-badge red">COLLISION</span>
+        </div>
+        <div class="radar-canvas-wrap">
+          <canvas id="radar-canvas-passive" width="340" height="280"></canvas>
+          <div class="dome-crosshair-label">BORESIGHT (0°)</div>
+        </div>
+        <div class="dome-metric-row">
+          <span>LOS: <b id="dome-drift-passive" style="color: #ef4444;">0.1°</b></span>
+          <span>TCA: <b id="dome-miss-passive" style="color: #ef4444;">23.2m</b></span>
+        </div>
+      </div>
+
+      <!-- Right: Controlled (Selected Policy) Sky-Dome -->
+      <div class="radar-sub-panel controlled">
+        <div class="radar-sub-header">
+          <span id="controlled-dome-title" style="color: #38bdf8; font-weight: 700;">CONTROLLED</span>
+          <span class="dome-badge green" id="controlled-status-badge">SAFE</span>
+        </div>
+        <div class="radar-canvas-wrap">
+          <canvas id="radar-canvas-controlled" width="340" height="280"></canvas>
+          <div class="dome-crosshair-label">BORESIGHT (0°)</div>
+        </div>
+        <div class="dome-metric-row">
+          <span>LOS: <b id="dome-drift-controlled" style="color: #38bdf8;">--°</b></span>
+          <span>TCA: <b id="dome-miss-controlled" style="color: #22c55e;">-- m</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Comparative Deflection & Risk Divergence Banner -->
+    <div class="sky-comparison-banner" id="sky-comparison-banner">
+      <span>DEFLECTION DELTA: <b id="telem-deflection-delta" style="color: #22c55e;">+0.0 m</b></span>
+      <span>RISK: <b id="telem-risk-comparison" style="color: #22c55e;">CLEAR</b></span>
+    </div>
+
+    <!-- Hidden legacy fallback canvas for backwards compatibility -->
+    <canvas id="radar-canvas" style="display: none;"></canvas>
     
     <div class="telemetry-grid">
       <div class="telemetry-item">
@@ -284,6 +332,6 @@
     <button class="btn btn-primary" id="btn-replay-summary" style="margin-top: 10px; width: 100%; justify-content: center;">🔄 REPLAY ENCOUNTER</button>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>

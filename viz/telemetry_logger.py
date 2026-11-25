@@ -203,6 +203,7 @@ class TelemetryLogger:
             "total_frames": len(self.frames),
             "sat_past_orbit": self.sat_past_orbit,
             "sat_passive_orbit": self.sat_passive_orbit,
+            "passive_min_distance_m": self.summary.get("passive_min_distance_m"),
             "ast_past_orbit": self.ast_past_orbit,
             "maneuver_events": self.maneuver_events,
             "summary": self.summary,

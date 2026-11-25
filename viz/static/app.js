@@ -12,6 +12,8 @@ let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowM
 let accelArrowGroup;
 let lastBurnInfo = null;
 let satPastLine, satPassiveLine, satPredLine, astPastLine, astPredLine, tcaMarker;
+let satControlledTubeGroup, satPassiveTubeGroup, astTubeGroup;
+let satGhostGroup, tcaMarkerGroup;
 let maneuverMarkerGroup;
 let telemetryFrames = [];
 let maneuverEvents = [];
@@ -21,6 +23,7 @@ let currentEncounterSeed = 42;
 let currentPcTarget = '10-40';
 let loopWaitTimer = 0.0;
 let runningMinControlledDist = Infinity;
+let runningMinPassiveDist = Infinity;
 let currentFrameIdx = 0;
 let isPlaying = true;
 let playbackSpeed = 1.0;
@@ -39,9 +42,9 @@ const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
  */
 function createVolumetricArrow(options = {}) {
   const color = options.color || 0x00f0ff;
-  const shaftRadius = options.shaftRadius || 0.016; // sleek line, just slightly thicker than trajectory line
-  const coneRadius = options.coneRadius || 0.055;
-  const coneHeight = options.coneHeight || 0.20;
+  const shaftRadius = options.shaftRadius || 0.005; // sleek line, just slightly thicker than trajectory line
+  const coneRadius = options.coneRadius || 0.012;
+  const coneHeight = options.coneHeight || 0.025;
 
   const group = new THREE.Group();
 
@@ -87,8 +90,8 @@ function createVolumetricArrow(options = {}) {
     const up = new THREE.Vector3(0, 1, 0);
     group.quaternion.setFromUnitVectors(up, normDir);
 
-    const totalLen = Math.max(0.75, length || 1.0);
-    const shaftLen = Math.max(0.05, totalLen - coneHeight);
+    const totalLen = Math.max(0.04, length || 0.08);
+    const shaftLen = Math.max(0.01, totalLen - coneHeight);
 
     // Scale shaft along Y to shaftLen without distorting radius
     shaftMesh.scale.set(1.0, shaftLen, 1.0);
@@ -174,9 +177,9 @@ function init() {
   // Dynamic Sleek Line Acceleration Vector Arrow (length depicts burn value)
   accelArrowGroup = createVolumetricArrow({
     color: 0x00f0ff,
-    shaftRadius: 0.016,
-    coneRadius: 0.055,
-    coneHeight: 0.20,
+    shaftRadius: 0.005,
+    coneRadius: 0.012,
+    coneHeight: 0.025,
   });
   accelArrowGroup.visible = false;
   scene.add(accelArrowGroup);
@@ -255,7 +258,7 @@ function createSpacecraft() {
   satGroup = new THREE.Group();
 
   // Satellite Bus (Cuboid -> cleanly proportioned)
-  const busGeo = new THREE.BoxGeometry(0.8, 0.8, 1.2);
+  const busGeo = new THREE.BoxGeometry(0.02, 0.02, 0.03);
   const busMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     metalness: 0.8,
@@ -264,8 +267,8 @@ function createSpacecraft() {
   const busMesh = new THREE.Mesh(busGeo, busMat);
   satGroup.add(busMesh);
 
-  // Solar Panels (Gold/Blue photovoltaic arrays, 2.4 span)
-  const panelGeo = new THREE.BoxGeometry(2.4, 0.04, 0.6);
+  // Solar Panels (Gold/Blue photovoltaic arrays, 0.07 span)
+  const panelGeo = new THREE.BoxGeometry(0.07, 0.002, 0.015);
   const panelMat = new THREE.MeshStandardMaterial({
     color: 0x0284c7,
     metalness: 0.9,
@@ -276,7 +279,7 @@ function createSpacecraft() {
   satGroup.add(panelMesh);
 
   // Thruster Plume Dynamic Flash Cone in scene (dynamically oriented to burn vector)
-  const plumeGeo = new THREE.ConeGeometry(0.08, 0.45, 12);
+  const plumeGeo = new THREE.ConeGeometry(0.005, 0.025, 12);
   const plumeMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -293,7 +296,7 @@ function createSpacecraft() {
  * Creates the space debris sphere mesh.
  */
 function createAsteroid() {
-  const astGeo = new THREE.SphereGeometry(0.5, 32, 32);
+  const astGeo = new THREE.SphereGeometry(0.015, 32, 32);
   const astMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
     roughness: 0.65,
@@ -306,12 +309,12 @@ function createAsteroid() {
 function rebuildAsteroidMesh(seed, radiusM) {
   if (!asteroidMesh) return;
   if (asteroidMesh.geometry) asteroidMesh.geometry.dispose();
-  asteroidMesh.geometry = new THREE.SphereGeometry(0.5, 32, 32);
+  asteroidMesh.geometry = new THREE.SphereGeometry(0.015, 32, 32);
 
-  // Visual scale proportional to physical debris radius (max 15.0m)
-  const maxRadiusM = 15.0;
+  // Visual scale proportional to physical debris radius (6.5m -> 1.0)
+  const baseRadiusM = 6.5;
   const rM = (radiusM && radiusM > 0) ? radiusM : 6.5;
-  const visualScale = Math.max(0.3, Math.min(1.0, rM / maxRadiusM));
+  const visualScale = Math.max(0.6, Math.min(1.8, rM / baseRadiusM));
   asteroidMesh.scale.set(visualScale, visualScale, visualScale);
 }
 
@@ -327,39 +330,144 @@ function createCovarianceEllipsoid() {
   scene.add(covEllipsoidMesh);
 }
 
+/**
+ * Creates a holographic red wireframe ghost satellite that follows the passive unmaneuvered trajectory.
+ */
+function createGhostSpacecraft() {
+  const group = new THREE.Group();
+
+  const busGeo = new THREE.BoxGeometry(0.022, 0.022, 0.032);
+  const ghostMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.75,
+  });
+  group.add(new THREE.Mesh(busGeo, ghostMat));
+
+  const panelGeo = new THREE.BoxGeometry(0.072, 0.003, 0.016);
+  const panelGhostMat = new THREE.MeshBasicMaterial({
+    color: 0xf87171,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.65,
+  });
+  group.add(new THREE.Mesh(panelGeo, panelGhostMat));
+
+  return group;
+}
+
+/**
+ * Builds a bold 3D volumetric tube mesh from a list of 3D points.
+ * Solves the WebGL 1-pixel hairline limitation by generating real 3D geometry.
+ */
+function createVolumetricTrajectoryTube(points, options = {}) {
+  const color = options.color || 0x38bdf8;
+  const emissive = options.emissive || color;
+  const emissiveIntensity = options.emissiveIntensity !== undefined ? options.emissiveIntensity : 0.8;
+  const radius = options.radius || 0.055;
+  const radialSegments = options.radialSegments || 8;
+  const opacity = options.opacity !== undefined ? options.opacity : 0.9;
+  const isDashed = options.isDashed || false;
+
+  const group = new THREE.Group();
+  if (!points || points.length < 2) return group;
+
+  // Filter out any duplicate adjacent points
+  const validPts = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].distanceToSquared(validPts[validPts.length - 1]) > 1e-6) {
+      validPts.push(points[i]);
+    }
+  }
+  if (validPts.length < 2) return group;
+
+  if (!isDashed) {
+    const curve = new THREE.CatmullRomCurve3(validPts, false, 'catmullrom', 0.2);
+    const tubularSegments = Math.min(250, Math.max(30, validPts.length * 3));
+    const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+    const tubeMat = new THREE.MeshStandardMaterial({
+      color: color,
+      emissive: emissive,
+      emissiveIntensity: emissiveIntensity,
+      roughness: 0.25,
+      metalness: 0.2,
+      transparent: opacity < 1.0,
+      opacity: opacity,
+    });
+    group.add(new THREE.Mesh(tubeGeo, tubeMat));
+  } else {
+    // Dashed volumetric tube: alternating tube segments
+    const curve = new THREE.CatmullRomCurve3(validPts, false, 'catmullrom', 0.2);
+    const numDashes = Math.min(80, Math.max(20, validPts.length * 2));
+    const tubeMat = new THREE.MeshStandardMaterial({
+      color: color,
+      emissive: emissive,
+      emissiveIntensity: emissiveIntensity,
+      roughness: 0.25,
+      metalness: 0.2,
+      transparent: opacity < 1.0,
+      opacity: opacity,
+    });
+
+    for (let d = 0; d < numDashes; d += 2) {
+      const t0 = d / numDashes;
+      const t1 = Math.min(1.0, (d + 0.85) / numDashes);
+      const subPts = [];
+      const subSteps = 4;
+      for (let s = 0; s <= subSteps; s++) {
+        const t = t0 + (t1 - t0) * (s / subSteps);
+        subPts.push(curve.getPoint(t));
+      }
+      if (subPts.length >= 2) {
+        const subCurve = new THREE.CatmullRomCurve3(subPts);
+        const segGeo = new THREE.TubeGeometry(subCurve, 6, radius, radialSegments, false);
+        group.add(new THREE.Mesh(segGeo, tubeMat));
+      }
+    }
+  }
+
+  return group;
+}
+
+/**
+ * Calculates the exact 3D visual position of the unmaneuvered passive satellite.
+ * Anchored to the true Keplerian ECI coordinates.
+ */
+function getPassiveVisualPositionFromCoords(satPos, nomPos, astPos, frame) {
+  const p = (nomPos && nomPos.length === 3) ? nomPos : satPos;
+  return new THREE.Vector3(p[0] * SCALE_COSMIC, p[1] * SCALE_COSMIC, p[2] * SCALE_COSMIC);
+}
+
 function createTrajectoryLines() {
-  // Satellite Controlled Path (Cyan solid)
+  // Bold 3D Volumetric Trajectory Tube Groups
+  satControlledTubeGroup = new THREE.Group();
+  scene.add(satControlledTubeGroup);
+
+  satPassiveTubeGroup = new THREE.Group();
+  scene.add(satPassiveTubeGroup);
+
+  astTubeGroup = new THREE.Group();
+  scene.add(astTubeGroup);
+
+  tcaMarkerGroup = new THREE.Group();
+  scene.add(tcaMarkerGroup);
+
+  // Red Hologram Ghost Spacecraft for Passive Unmaneuvered Orbit
+  satGhostGroup = createGhostSpacecraft();
+  satGhostGroup.visible = false;
+  scene.add(satGhostGroup);
+
+  // Active progressive wake lines (retained for high-speed dynamic tracking)
   const satPastGeo = new THREE.BufferGeometry();
   const satPastMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 });
   satPastLine = new THREE.Line(satPastGeo, satPastMat);
   scene.add(satPastLine);
 
-  // Satellite Passive Orbit (No action taken / direct collision course - red dashed line)
-  const satPassiveGeo = new THREE.BufferGeometry();
-  const satPassiveMat = new THREE.LineDashedMaterial({
-    color: 0xef4444,
-    linewidth: 2,
-    scale: 1,
-    dashSize: 0.6,
-    gapSize: 0.3,
-    transparent: true,
-    opacity: 0.85,
-  });
-  satPassiveLine = new THREE.Line(satPassiveGeo, satPassiveMat);
-  scene.add(satPassiveLine);
-
-  // Asteroid Past (Amber solid)
   const astPastGeo = new THREE.BufferGeometry();
   const astPastMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, linewidth: 2 });
   astPastLine = new THREE.Line(astPastGeo, astPastMat);
   scene.add(astPastLine);
-
-  // TCA Marker (Pulsing ring at closest approach)
-  const tcaGeo = new THREE.RingGeometry(0.8, 1.2, 32);
-  const tcaMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide });
-  tcaMarker = new THREE.Mesh(tcaGeo, tcaMat);
-  tcaMarker.visible = false;
-  scene.add(tcaMarker);
 }
 
 function fetchTelemetryData() {
@@ -381,6 +489,20 @@ function loadTelemetryPayload(data) {
     summaryShown = false;
     loopWaitTimer = 0.0;
     runningMinControlledDist = Infinity;
+    runningMinPassiveDist = Infinity;
+    for (let i = 0; i < telemetryFrames.length; i++) {
+      const f = telemetryFrames[i];
+      if (f.satellite && f.satellite.r_nominal_eci && f.asteroid && f.asteroid.r_eci) {
+        const dx = f.satellite.r_nominal_eci[0] - f.asteroid.r_eci[0];
+        const dy = f.satellite.r_nominal_eci[1] - f.asteroid.r_eci[1];
+        const dz = f.satellite.r_nominal_eci[2] - f.asteroid.r_eci[2];
+        const d = Math.hypot(dx, dy, dz);
+        if (d < runningMinPassiveDist) runningMinPassiveDist = d;
+      }
+    }
+    if (episodeSummary && episodeSummary.passive_min_distance_m !== undefined) {
+      runningMinPassiveDist = episodeSummary.passive_min_distance_m;
+    }
     shouldResetCamera = true;
     prevCameraTarget = null;
     isPlaying = true;
@@ -413,16 +535,103 @@ function loadTelemetryPayload(data) {
     if (satPastLine && satPastLine.geometry) satPastLine.geometry.setFromPoints([]);
     if (astPastLine && astPastLine.geometry) astPastLine.geometry.setFromPoints([]);
 
-    // Populate passive collision trajectory (red dashed line)
-    if (satPassiveLine) {
-      if (passiveOrbitPoints && passiveOrbitPoints.length > 0) {
-        const pts = passiveOrbitPoints.map(p => new THREE.Vector3(p[0] * SCALE_COSMIC, p[1] * SCALE_COSMIC, p[2] * SCALE_COSMIC));
-        satPassiveLine.geometry.setFromPoints(pts);
-        satPassiveLine.computeLineDistances();
-        satPassiveLine.visible = true;
-      } else {
-        satPassiveLine.visible = false;
+    // Clear and dispose old volumetric tube meshes
+    function clearGroup(grp) {
+      if (!grp) return;
+      while (grp.children.length > 0) {
+        const obj = grp.children[0];
+        grp.remove(obj);
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material.dispose();
+        }
       }
+    }
+    clearGroup(satControlledTubeGroup);
+    clearGroup(satPassiveTubeGroup);
+    clearGroup(astTubeGroup);
+    clearGroup(tcaMarkerGroup);
+
+    // Build Bold 3D Volumetric Trajectories for the entire encounter
+    const satControlledPts = [];
+    const satPassivePts = [];
+    const astTrajectoryPts = [];
+
+    for (let i = 0; i < telemetryFrames.length; i++) {
+      const f = telemetryFrames[i];
+      const sR = f.satellite.r_eci;
+      const nR = f.satellite.r_nominal_eci || sR;
+      const aR = f.asteroid.r_eci;
+
+      satControlledPts.push(new THREE.Vector3(sR[0] * SCALE_COSMIC, sR[1] * SCALE_COSMIC, sR[2] * SCALE_COSMIC));
+      satPassivePts.push(new THREE.Vector3(nR[0] * SCALE_COSMIC, nR[1] * SCALE_COSMIC, nR[2] * SCALE_COSMIC));
+      astTrajectoryPts.push(new THREE.Vector3(aR[0] * SCALE_COSMIC, aR[1] * SCALE_COSMIC, aR[2] * SCALE_COSMIC));
+    }
+
+    // 1. Controlled Trajectory: Neon Cyan Solid 3D Volumetric Tube
+    const ctrlTube = createVolumetricTrajectoryTube(satControlledPts, {
+      color: 0x00f0ff,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.9,
+      radius: 0.008,
+      opacity: 0.85,
+      isDashed: false,
+    });
+    satControlledTubeGroup.add(ctrlTube);
+
+    // 2. Passive (No Action) Trajectory: Luminous Crimson Red Dashed 3D Volumetric Tube
+    const passTube = createVolumetricTrajectoryTube(satPassivePts, {
+      color: 0xef4444,
+      emissive: 0xdc2626,
+      emissiveIntensity: 1.0,
+      radius: 0.008,
+      opacity: 0.90,
+      isDashed: true,
+    });
+    satPassiveTubeGroup.add(passTube);
+
+    // 3. Debris Trajectory: Luminous Amber Gold Solid 3D Volumetric Tube
+    const astTube = createVolumetricTrajectoryTube(astTrajectoryPts, {
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.85,
+      radius: 0.008,
+      opacity: 0.85,
+      isDashed: false,
+    });
+    astTubeGroup.add(astTube);
+
+    // 4. TCA Impact & Clearance Hazard Markers at closest approach
+    let tcaFrameIdx = 0;
+    let minD = Infinity;
+    for (let i = 0; i < telemetryFrames.length; i++) {
+      const f = telemetryFrames[i];
+      const d = f.encounter ? f.encounter.range_m : Infinity;
+      if (d < minD) {
+        minD = d;
+        tcaFrameIdx = i;
+      }
+    }
+
+    if (satPassivePts[tcaFrameIdx] && satControlledPts[tcaFrameIdx]) {
+      // Red Collision Hazard Ring at Passive TCA (where passive crashes into asteroid)
+      const passTcaPos = satPassivePts[tcaFrameIdx];
+      const ringGeo = new THREE.RingGeometry(0.015, 0.025, 32);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+      const passRing = new THREE.Mesh(ringGeo, ringMat);
+      passRing.position.copy(passTcaPos);
+      passRing.lookAt(passTcaPos.clone().add(new THREE.Vector3(0, 1, 0)));
+      tcaMarkerGroup.add(passRing);
+
+      // Green Clearance Ring at Controlled TCA (safe deflection zone)
+      const ctrlTcaPos = satControlledPts[tcaFrameIdx];
+      const clearGeo = new THREE.RingGeometry(0.015, 0.025, 32);
+      const clearMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+      const clearRing = new THREE.Mesh(clearGeo, clearMat);
+      clearRing.position.copy(ctrlTcaPos);
+      clearRing.lookAt(ctrlTcaPos.clone().add(new THREE.Vector3(0, 1, 0)));
+      tcaMarkerGroup.add(clearRing);
     }
 
     // Rebuild randomized irregular asteroid geometry and scale with current encounter's radius
@@ -717,6 +926,12 @@ function generateNextOrbitalFrame() {
   // Propagate controlled spacecraft orbit
   const satNext = rk4StepOrbit(lastF.satellite.r_eci, lastF.satellite.v_eci, dt);
 
+  // Propagate unmaneuvered nominal orbit in parallel
+  const nomVel = lastF.satellite.v_nominal_eci || lastF.satellite.v_eci;
+  const nomNext = (lastF.satellite.r_nominal_eci)
+    ? rk4StepOrbit(lastF.satellite.r_nominal_eci, nomVel, dt)
+    : satNext;
+
   // Propagate debris orbit
   const astNext = rk4StepOrbit(lastF.asteroid.r_eci, lastF.asteroid.v_eci, dt);
 
@@ -731,7 +946,7 @@ function generateNextOrbitalFrame() {
   const vRelMps = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
   const rangeRateMps = (rangeM > 1e-3) ? ((dx * dvx + dy * dvy + dz * dvz) / rangeM) : 0.0;
 
-  const simTimeS = lastF.sim_time_s + dt;
+  const simTimeS = (lastF.sim_time_s !== undefined ? lastF.sim_time_s : (lastF.time_s || 0.0)) + dt;
 
   const az = Math.atan2(dy, dx);
   const el = (rangeM > 1e-3) ? Math.asin(Math.max(-1.0, Math.min(1.0, dz / rangeM))) : 0.0;
@@ -743,6 +958,8 @@ function generateNextOrbitalFrame() {
     satellite: {
       r_eci: satNext.r,
       v_eci: satNext.v,
+      r_nominal_eci: nomNext.r,
+      v_nominal_eci: nomNext.v,
       mass_kg: lastF.satellite.mass_kg,
       fuel_kg: lastF.satellite.fuel_kg,
       remaining_dv_mps: lastF.satellite.remaining_dv_mps,
@@ -859,6 +1076,15 @@ function updateSimulationFrame(alpha = 0.0) {
     satGroup.lookAt(satX + satVelX, satY + satVelY, satZ + satVelZ);
   }
 
+  // 1b. Passive (Unmaneuvered) Satellite Ghost Position & Orientation
+  const nomPos0 = f0.satellite.r_nominal_eci || f0.satellite.r_eci;
+  const nomPos1 = f1.satellite.r_nominal_eci || f1.satellite.r_eci;
+  const nomR = [
+    nomPos0[0] + (nomPos1[0] - nomPos0[0]) * alpha,
+    nomPos0[1] + (nomPos1[1] - nomPos0[1]) * alpha,
+    nomPos0[2] + (nomPos1[2] - nomPos0[2]) * alpha,
+  ];
+
   // 2. Asteroid Position & Distance Scaling (Smooth 60 FPS interpolation)
   const astPos0 = f0.asteroid.r_eci;
   const astPos1 = f1.asteroid.r_eci;
@@ -867,6 +1093,15 @@ function updateSimulationFrame(alpha = 0.0) {
     astPos0[1] + (astPos1[1] - astPos0[1]) * alpha,
     astPos0[2] + (astPos1[2] - astPos0[2]) * alpha,
   ];
+
+  const passVis = getPassiveVisualPositionFromCoords(satR, nomR, astR, f0);
+  if (satGhostGroup) {
+    satGhostGroup.position.set(passVis.x, passVis.y, passVis.z);
+    if (vNorm > 0) {
+      satGhostGroup.lookAt(passVis.x + satVelX, passVis.y + satVelY, passVis.z + satVelZ);
+    }
+    satGhostGroup.visible = true;
+  }
 
   const dx = astR[0] - satR[0];
   const dy = astR[1] - satR[1];
@@ -884,9 +1119,9 @@ function updateSimulationFrame(alpha = 0.0) {
   const ellData = f0.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
     covEllipsoidMesh.position.set(astX, astY, astZ);
-    const sx = Math.max(0.6, Math.min(3.5, ellData.semi_axes[0] * 0.04));
-    const sy = Math.max(0.6, Math.min(3.5, ellData.semi_axes[1] * 0.04));
-    const sz = Math.max(0.6, Math.min(3.5, ellData.semi_axes[2] * 0.04));
+    const sx = Math.max(0.015, ellData.semi_axes[0] * SCALE_COSMIC * 3.0);
+    const sy = Math.max(0.015, ellData.semi_axes[1] * SCALE_COSMIC * 3.0);
+    const sz = Math.max(0.015, ellData.semi_axes[2] * SCALE_COSMIC * 3.0);
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
@@ -938,16 +1173,16 @@ function updateSimulationFrame(alpha = 0.0) {
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
       const burnVal = f0.action.dv_magnitude_mps || 0.0;
-      const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + burnVal * 0.9));
+      const arrowLen = Math.max(0.05, Math.min(0.20, 0.04 + burnVal * 0.08));
       accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
 
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
-      const plumePos = new THREE.Vector3(satX - tDir.x * 0.65, satY - tDir.y * 0.65, satZ - tDir.z * 0.65);
+      const plumePos = new THREE.Vector3(satX - tDir.x * 0.020, satY - tDir.y * 0.020, satZ - tDir.z * 0.020);
       plumeMesh.position.copy(plumePos);
-      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 1.5, satY - tDir.y * 1.5, satZ - tDir.z * 1.5);
+      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 0.060, satY - tDir.y * 0.060, satZ - tDir.z * 0.060);
       plumeMesh.lookAt(exhaustTarget);
       plumeMesh.rotateX(Math.PI / 2);
     }
@@ -958,7 +1193,7 @@ function updateSimulationFrame(alpha = 0.0) {
     if (lastBurnInfo && arrowMode === 'persistent') {
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + lastBurnInfo.dv * 0.9));
+        const arrowLen = Math.max(0.05, Math.min(0.20, 0.04 + lastBurnInfo.dv * 0.08));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
       }
@@ -966,7 +1201,7 @@ function updateSimulationFrame(alpha = 0.0) {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.4, Math.min(1.8, 0.3 + lastBurnInfo.dv * 0.9));
+        const arrowLen = Math.max(0.05, Math.min(0.20, 0.04 + lastBurnInfo.dv * 0.08));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
       }
@@ -981,8 +1216,8 @@ function updateSimulationFrame(alpha = 0.0) {
   // 6. Camera Tracking
   updateCamera(satX, satY, satZ, astX, astY, astZ);
 
-  // 7. Update 2D Insets (Radar & B-Plane)
-  renderRadarCanvas(f0, physicalDistM);
+  // 7. Update 2D Insets (Dual Comparative Sky-Domes & B-Plane)
+  renderComparativeSkyDomes(f0, physicalDistM);
   renderBPlaneCanvas(f0);
 
   // 8. Update HUD Metrics (with continuous sub-frame interpolated range & TCA)
@@ -992,35 +1227,10 @@ function updateSimulationFrame(alpha = 0.0) {
 
 /**
  * Resolves the 3D visual position of the debris sphere from arbitrary ECI coordinates.
- * Anchored to the physical collision radius with smooth power-law scaling.
+ * Anchored to the true Keplerian ECI coordinates.
  */
 function getAsteroidVisualPositionFromCoords(satPos, astPos, frame) {
-  const satX = satPos[0] * SCALE_COSMIC;
-  const satY = satPos[1] * SCALE_COSMIC;
-  const satZ = satPos[2] * SCALE_COSMIC;
-
-  const dx = astPos[0] - satPos[0];
-  const dy = astPos[1] - satPos[1];
-  const dz = astPos[2] - satPos[2];
-  const physicalDistM = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-  const hardRadiusM = (frame && frame.b_plane && frame.b_plane.hard_body_radius_m > 0)
-    ? frame.b_plane.hard_body_radius_m
-    : (2.0 + (frame && frame.asteroid ? (frame.asteroid.radius_m || 6.5) : 6.5));
-
-  const visualCollisionRadius = 1.7;
-
-  if (physicalDistM > 1e-4) {
-    const dirX = dx / physicalDistM;
-    const dirY = dy / physicalDistM;
-    const dirZ = dz / physicalDistM;
-
-    const ratio = Math.max(0.02, physicalDistM / hardRadiusM);
-    const visualDist = visualCollisionRadius * Math.pow(ratio, 0.45);
-
-    return new THREE.Vector3(satX + dirX * visualDist, satY + dirY * visualDist, satZ + dirZ * visualDist);
-  }
-  return new THREE.Vector3(satX, satY, satZ);
+  return new THREE.Vector3(astPos[0] * SCALE_COSMIC, astPos[1] * SCALE_COSMIC, astPos[2] * SCALE_COSMIC);
 }
 
 function getAsteroidVisualPosition(frame) {
@@ -1037,7 +1247,7 @@ function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ)
   for (let i = startIdx; i <= idx; i++) {
     const f = telemetryFrames[i];
     satPts.push(new THREE.Vector3(f.satellite.r_eci[0] * SCALE_COSMIC, f.satellite.r_eci[1] * SCALE_COSMIC, f.satellite.r_eci[2] * SCALE_COSMIC));
-    astPts.push(getAsteroidVisualPosition(f));
+    astPts.push(new THREE.Vector3(f.asteroid.r_eci[0] * SCALE_COSMIC, f.asteroid.r_eci[1] * SCALE_COSMIC, f.asteroid.r_eci[2] * SCALE_COSMIC));
   }
 
   if (curSatX !== undefined && curAstX !== undefined) {
@@ -1052,13 +1262,13 @@ function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ)
 function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
   if (cameraMode === 'chase') {
     controls.target.set(satX, satY, satZ);
-    camera.position.set(satX + 8, satY + 6, satZ + 12);
+    camera.position.set(satX + 0.20, satY + 0.15, satZ + 0.30);
   } else if (cameraMode === 'encounter') {
     const midX = (satX + astX) / 2.0;
     const midY = (satY + astY) / 2.0;
     const midZ = (satZ + astZ) / 2.0;
     controls.target.set(midX, midY, midZ);
-    camera.position.set(midX + 15, midY + 10, midZ + 20);
+    camera.position.set(midX + 0.35, midY + 0.25, midZ + 0.45);
   } else if (cameraMode === 'orbit') {
     controls.target.set(0, 0, 0);
     camera.position.set(0, 120, 220);
@@ -1068,7 +1278,7 @@ function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
     const dz = satZ - astZ;
     const dist = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1.0;
     controls.target.set(satX, satY, satZ);
-    camera.position.set(satX - (dx/dist)*16, satY - (dy/dist)*16 + 5, satZ - (dz/dist)*16);
+    camera.position.set(satX - (dx/dist)*0.40, satY - (dy/dist)*0.40 + 0.12, satZ - (dz/dist)*0.40);
   }
   controls.update();
   prevCameraTarget = controls.target.clone();
@@ -1107,53 +1317,267 @@ function updateCamera(satX, satY, satZ, astX, astY, astZ) {
   }
 }
 
-function renderRadarCanvas(frame, physicalDistM) {
-  const canvas = document.getElementById('radar-canvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width = 248;
-  const h = canvas.height = 160;
+/**
+ * Renders Dual Comparative Approach Sky-Domes side-by-side:
+ * Left: NO ACTION (Passive unmaneuvered collision course -> heads directly into 0° center crosshairs)
+ * Right: CONTROLLED (Selected policy maneuver -> deflects widely off-center into safe perimeter)
+ */
+function renderComparativeSkyDomes(frame, physicalDistM) {
+  const canvasPass = document.getElementById('radar-canvas-passive');
+  const canvasCtrl = document.getElementById('radar-canvas-controlled');
+  if (!canvasPass || !canvasCtrl) return;
 
-  ctx.clearRect(0, 0, w, h);
+  const ctxPass = canvasPass.getContext('2d');
+  const ctxCtrl = canvasCtrl.getContext('2d');
 
-  // Center
+  const w = canvasPass.width; // 340
+  const h = canvasPass.height; // 280
   const cx = w / 2;
   const cy = h / 2;
+  const rDome = Math.min(w, h) * 0.40; // ~112 px
+  const thMax = 60.0 * (Math.PI / 180.0); // 60 degrees full scale
 
-  // Concentric Rings
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
-  ctx.lineWidth = 1;
-  [30, 55, 75].forEach(r => {
+  // Sub-routine to draw grid & background
+  function drawSkyDomeBackground(ctx, themeColor, isPassive) {
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle dark gradient background
+    const bgGrad = ctx.createRadialGradient(cx, cy, 5, cx, cy, rDome);
+    bgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.45)');
+    bgGrad.addColorStop(1, isPassive ? 'rgba(35, 10, 15, 0.75)' : 'rgba(10, 25, 45, 0.75)');
+    ctx.fillStyle = bgGrad;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.arc(cx, cy, rDome, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Concentric Angular Rings: 15°, 30°, 45°, 60°
+    const rings = [15, 30, 45, 60];
+    rings.forEach((deg, idx) => {
+      const r = rDome * (deg / 60.0);
+      ctx.strokeStyle = idx === 3 ? (isPassive ? 'rgba(239, 68, 68, 0.55)' : 'rgba(56, 189, 248, 0.55)') : 'rgba(255, 255, 255, 0.15)';
+      ctx.lineWidth = idx === 3 ? 1.5 : 1;
+      ctx.setLineDash(idx === 3 ? [] : [3, 4]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Ring degree label
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.font = '10px monospace';
+      ctx.fillText(`${deg}°`, cx + 3, cy - r + 11);
+    });
+
+    // Crosshairs: Horizontal & Vertical
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - rDome, cy); ctx.lineTo(cx + rDome, cy);
+    ctx.moveTo(cx, cy - rDome); ctx.lineTo(cx, cy + rDome);
     ctx.stroke();
-  });
 
-  // Crosshairs
-  ctx.beginPath();
-  ctx.moveTo(cx - 75, cy); ctx.lineTo(cx + 75, cy);
-  ctx.moveTo(cx, cy - 75); ctx.lineTo(cx, cy + 75);
-  ctx.stroke();
+    // Center Red Collision Hazard Disk (5° Boresight Danger Zone)
+    const rDanger = rDome * (6.0 / 60.0);
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.3)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, rDanger, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
 
-  // Asteroid Blip from Azimuth & Elevation
-  const az = (frame.encounter && frame.encounter.azimuth_rad !== undefined)
-    ? frame.encounter.azimuth_rad
-    : (frame.encounter.azimuth_deg * Math.PI / 180.0);
-  const curDist = (physicalDistM !== undefined) ? physicalDistM : frame.encounter.range_m;
-  const rangeScale = Math.min(75.0, (curDist / 100000.0) * 75.0);
+  // Calculate coordinates on the dome
+  function computeDomeCoords(f, isPassive) {
+    const rSat = (isPassive && f.satellite.r_nominal_eci) ? f.satellite.r_nominal_eci : f.satellite.r_eci;
+    const rAst = f.asteroid.r_eci;
+    const vSat = (isPassive && f.satellite.v_nominal_eci) ? f.satellite.v_nominal_eci : f.satellite.v_eci;
+    const vAst = f.asteroid.v_eci;
 
-  const blipX = cx + rangeScale * Math.sin(az);
-  const blipY = cy - rangeScale * Math.cos(az);
+    const rho = [rAst[0] - rSat[0], rAst[1] - rSat[1], rAst[2] - rSat[2]];
+    const distM = Math.hypot(rho[0], rho[1], rho[2]);
 
-  ctx.fillStyle = '#ef4444';
-  ctx.beginPath();
-  ctx.arc(blipX, blipY, 4, 0, Math.PI * 2);
-  ctx.fill();
+    const vRel = [vAst[0] - vSat[0], vAst[1] - vSat[1], vAst[2] - vSat[2]];
+    const vRelMag = Math.hypot(vRel[0], vRel[1], vRel[2]) || 1.0;
+    const uApp = [-vRel[0] / vRelMag, -vRel[1] / vRelMag, -vRel[2] / vRelMag];
 
-  ctx.strokeStyle = 'rgba(239, 68, 68, 0.6)';
-  ctx.beginPath();
-  ctx.arc(blipX, blipY, 7, 0, Math.PI * 2);
-  ctx.stroke();
+    const satNorm = Math.hypot(rSat[0], rSat[1], rSat[2]) || 1.0;
+    const uR = [rSat[0] / satNorm, rSat[1] / satNorm, rSat[2] / satNorm];
+
+    const dotRApp = uR[0] * uApp[0] + uR[1] * uApp[1] + uR[2] * uApp[2];
+    const upRaw = [uR[0] - dotRApp * uApp[0], uR[1] - dotRApp * uApp[1], uR[2] - dotRApp * uApp[2]];
+    const upNorm = Math.hypot(upRaw[0], upRaw[1], upRaw[2]) || 1.0;
+    const uUp = [upRaw[0] / upNorm, upRaw[1] / upNorm, upRaw[2] / upNorm];
+
+    const uRt = [
+      uApp[1] * uUp[2] - uApp[2] * uUp[1],
+      uApp[2] * uUp[0] - uApp[0] * uUp[2],
+      uApp[0] * uUp[1] - uApp[1] * uUp[0]
+    ];
+
+    const z = rho[0] * uApp[0] + rho[1] * uApp[1] + rho[2] * uApp[2];
+    const x = rho[0] * uRt[0] + rho[1] * uRt[1] + rho[2] * uRt[2];
+    const y = rho[0] * uUp[0] + rho[1] * uUp[1] + rho[2] * uUp[2];
+
+    const cosTh = Math.max(-1.0, Math.min(1.0, z / (distM || 1.0)));
+    const th = Math.acos(cosTh);
+    const thDeg = th * (180.0 / Math.PI);
+    const phi = Math.atan2(y, x);
+
+    const scale = Math.min(1.0, th / thMax);
+    const px = cx + rDome * scale * Math.cos(phi);
+    const py = cy - rDome * scale * Math.sin(phi);
+
+    return { px, py, thDeg, distM, z };
+  }
+
+  // Draw Backgrounds
+  drawSkyDomeBackground(ctxPass, '#ef4444', true);
+  drawSkyDomeBackground(ctxCtrl, '#38bdf8', false);
+
+  // Compute Track Histories on Both Domes
+  const maxIdx = Math.min(currentFrameIdx, telemetryFrames.length - 1);
+  const passPts = [];
+  const ctrlPts = [];
+
+  for (let k = 0; k <= maxIdx; k++) {
+    const fk = telemetryFrames[k];
+    passPts.push(computeDomeCoords(fk, true));
+    ctrlPts.push(computeDomeCoords(fk, false));
+  }
+
+  // Draw Passive Track on Left Canvas (Red Track heading to crosshairs)
+  if (passPts.length > 1) {
+    ctxPass.strokeStyle = '#ef4444';
+    ctxPass.lineWidth = 2.5;
+    ctxPass.beginPath();
+    ctxPass.moveTo(passPts[0].px, passPts[0].py);
+    for (let k = 1; k < passPts.length; k++) {
+      ctxPass.lineTo(passPts[k].px, passPts[k].py);
+    }
+    ctxPass.stroke();
+  }
+
+  // Draw Controlled Track on Right Canvas (Cyan Track deflecting outward)
+  if (ctrlPts.length > 1) {
+    // Also draw faint ghost passive track on controlled canvas for immediate visual cross-comparison!
+    ctxCtrl.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+    ctxCtrl.setLineDash([3, 3]);
+    ctxCtrl.lineWidth = 1.5;
+    ctxCtrl.beginPath();
+    ctxCtrl.moveTo(passPts[0].px, passPts[0].py);
+    for (let k = 1; k < passPts.length; k++) {
+      ctxCtrl.lineTo(passPts[k].px, passPts[k].py);
+    }
+    ctxCtrl.stroke();
+    ctxCtrl.setLineDash([]);
+
+    ctxCtrl.strokeStyle = '#38bdf8';
+    ctxCtrl.lineWidth = 2.5;
+    ctxCtrl.beginPath();
+    ctxCtrl.moveTo(ctrlPts[0].px, ctrlPts[0].py);
+    for (let k = 1; k < ctrlPts.length; k++) {
+      ctxCtrl.lineTo(ctrlPts[k].px, ctrlPts[k].py);
+    }
+    ctxCtrl.stroke();
+  }
+
+  // Current Blips
+  const curPass = passPts[passPts.length - 1] || { px: cx, py: cy, thDeg: 0.0, distM: 0.0 };
+  const curCtrl = ctrlPts[ctrlPts.length - 1] || { px: cx, py: cy, thDeg: 0.0, distM: 0.0 };
+
+  // Passive Blip (Red pulsing diamond/circle)
+  ctxPass.fillStyle = '#ef4444';
+  ctxPass.beginPath();
+  ctxPass.arc(curPass.px, curPass.py, 5, 0, Math.PI * 2);
+  ctxPass.fill();
+  ctxPass.strokeStyle = 'rgba(239, 68, 68, 0.8)';
+  ctxPass.lineWidth = 2;
+  ctxPass.beginPath();
+  ctxPass.arc(curPass.px, curPass.py, 8, 0, Math.PI * 2);
+  ctxPass.stroke();
+
+  // Controlled Blip (Green/Cyan diamond/circle)
+  const isSafeCtrl = curCtrl.thDeg > 15.0 || curCtrl.distM > 1000.0;
+  ctxCtrl.fillStyle = isSafeCtrl ? '#22c55e' : '#38bdf8';
+  ctxCtrl.beginPath();
+  ctxCtrl.arc(curCtrl.px, curCtrl.py, 5, 0, Math.PI * 2);
+  ctxCtrl.fill();
+  ctxCtrl.strokeStyle = isSafeCtrl ? 'rgba(34, 197, 94, 0.85)' : 'rgba(56, 189, 248, 0.85)';
+  ctxCtrl.lineWidth = 2;
+  ctxCtrl.beginPath();
+  ctxCtrl.arc(curCtrl.px, curCtrl.py, 8, 0, Math.PI * 2);
+  ctxCtrl.stroke();
+
+  // Update Inset Text Labels
+  const driftPassElem = document.getElementById('dome-drift-passive');
+  if (driftPassElem) driftPassElem.textContent = `${curPass.thDeg.toFixed(1)}°`;
+
+  const driftCtrlElem = document.getElementById('dome-drift-controlled');
+  if (driftCtrlElem) driftCtrlElem.textContent = `${curCtrl.thDeg.toFixed(1)}°`;
+
+  const missPassElem = document.getElementById('dome-miss-passive');
+  if (missPassElem) {
+    const passMinD = (runningMinPassiveDist < Infinity) ? runningMinPassiveDist : (episodeSummary.passive_min_distance_m || 8.0);
+    missPassElem.textContent = `${passMinD.toFixed(1)}m`;
+  }
+
+  const missCtrlElem = document.getElementById('dome-miss-controlled');
+  if (missCtrlElem) {
+    const ctrlMinD = (episodeSummary.controlled_min_distance_m && episodeSummary.controlled_min_distance_m > 0)
+      ? episodeSummary.controlled_min_distance_m
+      : (runningMinControlledDist < Infinity ? runningMinControlledDist : curCtrl.distM);
+    missCtrlElem.textContent = `${ctrlMinD.toFixed(0)}m`;
+  }
+
+  const ctrlTitle = document.getElementById('controlled-dome-title');
+  if (ctrlTitle) {
+    const selPol = document.getElementById('select-policy');
+    ctrlTitle.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*)/, '') : 'CONTROLLED';
+  }
+
+  const ctrlStatusBadge = document.getElementById('controlled-status-badge');
+  if (ctrlStatusBadge) {
+    if (isSafeCtrl) {
+      ctrlStatusBadge.textContent = 'SAFE';
+      ctrlStatusBadge.className = 'dome-badge green';
+    } else {
+      ctrlStatusBadge.textContent = 'DEFLECTING';
+      ctrlStatusBadge.className = 'dome-badge';
+      ctrlStatusBadge.style.color = '#38bdf8';
+      ctrlStatusBadge.style.background = 'rgba(56, 189, 248, 0.2)';
+      ctrlStatusBadge.style.border = '1px solid rgba(56, 189, 248, 0.4)';
+    }
+  }
+
+  // Deflection Delta Banner
+  const deltaElem = document.getElementById('telem-deflection-delta');
+  if (deltaElem) {
+    const ctrlMinD = (episodeSummary.controlled_min_distance_m && episodeSummary.controlled_min_distance_m > 0)
+      ? episodeSummary.controlled_min_distance_m
+      : (runningMinControlledDist < Infinity ? runningMinControlledDist : curCtrl.distM);
+    const passMinD = (runningMinPassiveDist < Infinity)
+      ? runningMinPassiveDist
+      : (episodeSummary.passive_min_distance_m || 8.0);
+    const deltaM = Math.max(0, ctrlMinD - passMinD);
+    deltaElem.textContent = `+${deltaM.toFixed(1)} m`;
+  }
+
+  const riskBanner = document.getElementById('telem-risk-comparison');
+  if (riskBanner) {
+    const pc = frame.b_plane ? frame.b_plane.pc : 0.0;
+    if (pc < 1e-4) {
+      riskBanner.textContent = '100% CLEAR (SAFE)';
+      riskBanner.style.color = 'var(--accent-green)';
+    } else {
+      riskBanner.textContent = `COLLISION RISK: ${(pc * 100).toFixed(1)}%`;
+      riskBanner.style.color = 'var(--accent-red)';
+    }
+  }
+}
+
+function renderRadarCanvas(frame, physicalDistM) {
+  renderComparativeSkyDomes(frame, physicalDistM);
 }
 
 function renderBPlaneCanvas(frame) {

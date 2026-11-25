@@ -43,6 +43,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def add_no_cache_header(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
 STATIC_DIR = Path(__file__).parent / "static"
 DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -293,12 +302,11 @@ def generate_episode_telemetry(
             burn_reason="Post-Encounter Flyby (Coasting)",
         )
 
-    # Compute unmitigated passive trajectory (no action taken) across entire encounter + flyby
-    total_passive_steps = len(logger.frames)
-    passive_orbit, passive_min_d = compute_passive_trajectory(
-        env.scenario_params,
-        total_steps=total_passive_steps,
-        step_dt=env.step_dt_s,
+    # Compute unmitigated passive trajectory (no action taken) directly from frame nominal states
+    passive_orbit = [f["satellite"]["r_nominal_eci"] for f in logger.frames]
+    passive_min_d = min(
+        float(np.linalg.norm(np.array(f["asteroid"]["r_eci"]) - np.array(f["satellite"]["r_nominal_eci"])))
+        for f in logger.frames
     )
     logger.set_passive_orbit(passive_orbit, passive_min_d)
 
