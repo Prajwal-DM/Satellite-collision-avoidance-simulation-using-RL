@@ -637,6 +637,158 @@ function showEncounterSummary() {
   }
 }
 
+// Earth gravitational and orbital constants for continuous indefinite propagation
+const MU_EARTH_JS = 3.986004418e14; // m^3 / s^2
+const R_EARTH_JS = 6378137.0;       // m
+const J2_EARTH_JS = 1.08262668e-3;   // dimensionless
+
+/**
+ * Computes gravitational acceleration (Point Mass + J2 oblateness) in ECI frame.
+ */
+function computeGravitationalAcceleration(r) {
+  const x = r[0], y = r[1], z = r[2];
+  const rSq = x * x + y * y + z * z;
+  const rNorm = Math.sqrt(rSq);
+  if (rNorm < 1e3) return [0, 0, 0];
+
+  const zSq = z * z;
+  const zrRatioSq = zSq / rSq;
+
+  // Keplerian central acceleration: - (mu / r^3) * r
+  const kepFactor = -MU_EARTH_JS / (rNorm * rSq);
+  const aKepX = kepFactor * x;
+  const aKepY = kepFactor * y;
+  const aKepZ = kepFactor * z;
+
+  // J2 oblateness perturbation
+  const j2Factor = 1.5 * J2_EARTH_JS * MU_EARTH_JS * (R_EARTH_JS * R_EARTH_JS) / (rNorm * rSq * rSq);
+  const aJ2X = -j2Factor * x * (1.0 - 5.0 * zrRatioSq);
+  const aJ2Y = -j2Factor * y * (1.0 - 5.0 * zrRatioSq);
+  const aJ2Z = -j2Factor * z * (3.0 - 5.0 * zrRatioSq);
+
+  return [aKepX + aJ2X, aKepY + aJ2Y, aKepZ + aJ2Z];
+}
+
+/**
+ * Single 4th-order Runge-Kutta (RK4) integration step for position and velocity in ECI.
+ */
+function rk4StepOrbit(r, v, dt) {
+  const k1_r = [v[0], v[1], v[2]];
+  const k1_v = computeGravitationalAcceleration(r);
+
+  const r2 = [r[0] + 0.5 * dt * k1_r[0], r[1] + 0.5 * dt * k1_r[1], r[2] + 0.5 * dt * k1_r[2]];
+  const v2 = [v[0] + 0.5 * dt * k1_v[0], v[1] + 0.5 * dt * k1_v[1], v[2] + 0.5 * dt * k1_v[2]];
+  const k2_r = [v2[0], v2[1], v2[2]];
+  const k2_v = computeGravitationalAcceleration(r2);
+
+  const r3 = [r[0] + 0.5 * dt * k2_r[0], r[1] + 0.5 * dt * k2_r[1], r[2] + 0.5 * dt * k2_r[2]];
+  const v3 = [v[0] + 0.5 * dt * k2_v[0], v[1] + 0.5 * dt * k2_v[1], v[2] + 0.5 * dt * k2_v[2]];
+  const k3_r = [v3[0], v3[1], v3[2]];
+  const k3_v = computeGravitationalAcceleration(r3);
+
+  const r4 = [r[0] + dt * k3_r[0], r[1] + dt * k3_r[1], r[2] + dt * k3_r[2]];
+  const v4 = [v[0] + dt * k3_v[0], v[1] + dt * k3_v[1], v[2] + dt * k3_v[2]];
+  const k4_r = [v4[0], v4[1], v4[2]];
+  const k4_v = computeGravitationalAcceleration(r4);
+
+  const rNext = [
+    r[0] + (dt / 6.0) * (k1_r[0] + 2.0 * k2_r[0] + 2.0 * k3_r[0] + k4_r[0]),
+    r[1] + (dt / 6.0) * (k1_r[1] + 2.0 * k2_r[1] + 2.0 * k3_r[1] + k4_r[1]),
+    r[2] + (dt / 6.0) * (k1_r[2] + 2.0 * k2_r[2] + 2.0 * k3_r[2] + k4_r[2]),
+  ];
+  const vNext = [
+    v[0] + (dt / 6.0) * (k1_v[0] + 2.0 * k2_v[0] + 2.0 * k3_v[0] + k4_v[0]),
+    v[1] + (dt / 6.0) * (k1_v[1] + 2.0 * k2_v[1] + 2.0 * k3_v[1] + k4_v[1]),
+    v[2] + (dt / 6.0) * (k1_v[2] + 2.0 * k2_v[2] + 2.0 * k3_v[2] + k4_v[2]),
+  ];
+
+  return { r: rNext, v: vNext };
+}
+
+/**
+ * Dynamically generates the next orbital frame post-TCA in real time.
+ * Allows the simulation to continue forward in time indefinitely until the user clicks PAUSE.
+ */
+function generateNextOrbitalFrame() {
+  if (telemetryFrames.length === 0) return;
+  const lastF = telemetryFrames[telemetryFrames.length - 1];
+  const dt = (lastF.dt_s && lastF.dt_s > 0) ? lastF.dt_s : 2.0;
+
+  // Propagate controlled spacecraft orbit
+  const satNext = rk4StepOrbit(lastF.satellite.r_eci, lastF.satellite.v_eci, dt);
+
+  // Propagate debris orbit
+  const astNext = rk4StepOrbit(lastF.asteroid.r_eci, lastF.asteroid.v_eci, dt);
+
+  const dx = astNext.r[0] - satNext.r[0];
+  const dy = astNext.r[1] - satNext.r[1];
+  const dz = astNext.r[2] - satNext.r[2];
+  const rangeM = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+  const dvx = astNext.v[0] - satNext.v[0];
+  const dvy = astNext.v[1] - satNext.v[1];
+  const dvz = astNext.v[2] - satNext.v[2];
+  const vRelMps = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+  const rangeRateMps = (rangeM > 1e-3) ? ((dx * dvx + dy * dvy + dz * dvz) / rangeM) : 0.0;
+
+  const simTimeS = lastF.sim_time_s + dt;
+
+  const az = Math.atan2(dy, dx);
+  const el = (rangeM > 1e-3) ? Math.asin(Math.max(-1.0, Math.min(1.0, dz / rangeM))) : 0.0;
+
+  const newFrame = {
+    time_s: simTimeS,
+    sim_time_s: simTimeS,
+    dt_s: dt,
+    satellite: {
+      r_eci: satNext.r,
+      v_eci: satNext.v,
+      mass_kg: lastF.satellite.mass_kg,
+      fuel_kg: lastF.satellite.fuel_kg,
+      remaining_dv_mps: lastF.satellite.remaining_dv_mps,
+      orbit_deviation_m: lastF.satellite.orbit_deviation_m,
+    },
+    asteroid: {
+      r_eci: astNext.r,
+      v_eci: astNext.v,
+      radius_m: lastF.asteroid.radius_m,
+      mass_kg: lastF.asteroid.mass_kg,
+    },
+    estimation: {
+      sigma_pos_m: lastF.estimation.sigma_pos_m,
+      ellipsoid_3sigma: lastF.estimation.ellipsoid_3sigma,
+    },
+    b_plane: {
+      miss_distance_m: lastF.b_plane ? lastF.b_plane.miss_distance_m : 2000.0,
+      hard_body_radius_m: lastF.b_plane ? lastF.b_plane.hard_body_radius_m : 15.0,
+      pc: 0.0,
+      miss_vector_m: lastF.b_plane ? lastF.b_plane.miss_vector_m : [2000.0, 0.0],
+      sigma_semi_major_m: lastF.b_plane ? lastF.b_plane.sigma_semi_major_m : 12.0,
+      sigma_semi_minor_m: lastF.b_plane ? lastF.b_plane.sigma_semi_minor_m : 12.0,
+      orientation_angle_rad: lastF.b_plane ? lastF.b_plane.orientation_angle_rad : 0.0,
+    },
+    action: {
+      is_firing: false,
+      dv_magnitude_mps: 0.0,
+      dv_executed_lvlh: [0.0, 0.0, 0.0],
+      thrust_dir_eci: [0.0, 0.0, 0.0],
+      burn_reason: "Coasting Orbit",
+    },
+    encounter: {
+      tca_s: lastF.encounter.tca_s,
+      time_to_tca_s: 0.0,
+      range_m: rangeM,
+      range_rate_mps: rangeRateMps,
+      relative_speed_mps: vRelMps,
+      azimuth_rad: az,
+      azimuth_deg: az * 180.0 / Math.PI,
+      elevation_deg: el * 180.0 / Math.PI,
+    },
+  };
+
+  telemetryFrames.push(newFrame);
+}
+
 let lastRenderTime = performance.now();
 let frameTimeAccumulator = 0.0;
 
@@ -649,22 +801,23 @@ function animate(timestamp) {
 
   if (telemetryFrames.length > 0 && isPlaying) {
     const frame = telemetryFrames[currentFrameIdx];
-    const frameDt = (frame && frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 5.0;
-    const activeSpeed = playbackSpeed; // strictly user-selected speed (zero artificial auto-freeze!)
+    const frameDt = (frame && frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 2.0;
+    const activeSpeed = playbackSpeed; // strictly user-selected speed
 
     frameTimeAccumulator += deltaRealSec * activeSpeed;
     while (frameTimeAccumulator >= frameDt) {
       frameTimeAccumulator -= frameDt;
-      if (currentFrameIdx >= telemetryFrames.length - 1) {
-        // Continuous seamless loop: never stops or pauses until user explicitly clicks PAUSE
-        currentFrameIdx = 0;
-      } else {
-        currentFrameIdx++;
+      currentFrameIdx++;
+
+      // Dynamically generate future frames so simulation continues forward INDEFINITELY!
+      // Never loop back to frame 0; keep propagating until user explicitly clicks PAUSE
+      while (currentFrameIdx >= telemetryFrames.length - 10) {
+        generateNextOrbitalFrame();
       }
     }
 
-    const nextFrame = telemetryFrames[currentFrameIdx];
-    const nextDt = (nextFrame && nextFrame.dt_s && nextFrame.dt_s > 0) ? nextFrame.dt_s : 5.0;
+    const nextFrame = telemetryFrames[Math.min(telemetryFrames.length - 1, currentFrameIdx + 1)];
+    const nextDt = (nextFrame && nextFrame.dt_s && nextFrame.dt_s > 0) ? nextFrame.dt_s : 2.0;
     const alpha = Math.max(0.0, Math.min(1.0, frameTimeAccumulator / nextDt));
 
     // Continuous buttery-smooth 60 FPS update with sub-frame interpolation
@@ -878,7 +1031,8 @@ function getAsteroidVisualPosition(frame) {
 function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ) {
   const satPts = [];
   const astPts = [];
-  const startIdx = 0;
+  // Retain up to the last 1500 points so GPU memory stays bounded and smooth indefinitely
+  const startIdx = Math.max(0, idx - 1500);
 
   for (let i = startIdx; i <= idx; i++) {
     const f = telemetryFrames[i];
