@@ -374,13 +374,15 @@ function createDimensionRuler() {
   ]);
   const lineMat = new THREE.LineDashedMaterial({
     color: 0x38bdf8,
-    dashSize: 0.003,
-    gapSize: 0.002,
-    linewidth: 1,
+    dashSize: 0.004,
+    gapSize: 0.003,
+    linewidth: 2,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.9,
+    depthTest: false,
   });
   dimensionRulerLine = new THREE.Line(lineGeo, lineMat);
+  dimensionRulerLine.frustumCulled = false;
   dimensionRulerGroup.add(dimensionRulerLine);
 
   dimensionRulerSprite = createDimensionSprite("8.8 km");
@@ -1308,6 +1310,7 @@ function updateSimulationFrame(alpha = 0.0) {
       if (sepM > 50.0) {
         dimensionRulerGroup.visible = true;
         dimensionRulerLine.geometry.setFromPoints([pSat, pGhost]);
+        dimensionRulerLine.geometry.computeBoundingSphere();
         dimensionRulerLine.computeLineDistances();
 
         const mid = pSat.clone().add(pGhost).multiplyScalar(0.5);
