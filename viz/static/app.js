@@ -33,6 +33,15 @@ let prevCameraTarget = null;
 let shouldResetCamera = true;
 let summaryShown = false;
 
+// Closest Approach Encounter Dwell & Freeze-Frame Tracking
+let closestCtrlFrameIdx = -1;
+let closestPassFrameIdx = -1;
+let minControlledDistanceM = Infinity;
+let minPassiveDistanceM = Infinity;
+let closestDwellTimer = 0.0;
+let hasDweltClosestCtrl = false;
+let hasDweltClosestPass = false;
+
 // Scale factors: 1 unit = 100 km for celestial scene, 1 unit = 1 m for close encounter
 const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
 
@@ -656,15 +665,44 @@ function loadTelemetryPayload(data) {
     loopWaitTimer = 0.0;
     runningMinControlledDist = Infinity;
     runningMinPassiveDist = Infinity;
+
+    // Reset encounter closest approach dwell triggers
+    closestCtrlFrameIdx = -1;
+    closestPassFrameIdx = -1;
+    minControlledDistanceM = Infinity;
+    minPassiveDistanceM = Infinity;
+    closestDwellTimer = 0.0;
+    hasDweltClosestCtrl = false;
+    hasDweltClosestPass = false;
+    hideClosestApproachBanner();
+
     for (let i = 0; i < telemetryFrames.length; i++) {
       const f = telemetryFrames[i];
-      if (f.satellite && f.satellite.r_nominal_eci && f.asteroid && f.asteroid.r_eci) {
-        const dx = f.satellite.r_nominal_eci[0] - f.asteroid.r_eci[0];
-        const dy = f.satellite.r_nominal_eci[1] - f.asteroid.r_eci[1];
-        const dz = f.satellite.r_nominal_eci[2] - f.asteroid.r_eci[2];
-        const d = Math.hypot(dx, dy, dz);
-        if (d < runningMinPassiveDist) runningMinPassiveDist = d;
+      if (f.satellite && f.asteroid) {
+        const sR = f.satellite.r_eci;
+        const aR = f.asteroid.r_eci;
+        const nR = f.satellite.r_nominal_eci || sR;
+
+        // Controlled satellite physical distance
+        const dCtrl = Math.hypot(sR[0] - aR[0], sR[1] - aR[1], sR[2] - aR[2]);
+        if (dCtrl < minControlledDistanceM) {
+          minControlledDistanceM = dCtrl;
+          closestCtrlFrameIdx = i;
+        }
+
+        // Passive (unmaneuvered nominal) satellite physical distance
+        const dPass = Math.hypot(nR[0] - aR[0], nR[1] - aR[1], nR[2] - aR[2]);
+        if (dPass < minPassiveDistanceM) {
+          minPassiveDistanceM = dPass;
+          closestPassFrameIdx = i;
+        }
       }
+    }
+    runningMinControlledDist = minControlledDistanceM;
+    runningMinPassiveDist = minPassiveDistanceM;
+
+    if (episodeSummary && episodeSummary.controlled_min_distance_m !== undefined) {
+      runningMinControlledDist = episodeSummary.controlled_min_distance_m;
     }
     if (episodeSummary && episodeSummary.passive_min_distance_m !== undefined) {
       runningMinPassiveDist = episodeSummary.passive_min_distance_m;
@@ -898,6 +936,10 @@ function renderManeuverTable(events) {
       if (!isNaN(fIdx) && fIdx >= 0 && fIdx < telemetryFrames.length) {
         currentFrameIdx = fIdx;
         isPlaying = false; // pause so user can inspect arrow
+        hideClosestApproachBanner();
+        closestDwellTimer = 0.0;
+        if (closestCtrlFrameIdx >= 0 && fIdx < closestCtrlFrameIdx - 5) hasDweltClosestCtrl = false;
+        if (closestPassFrameIdx >= 0 && fIdx < closestPassFrameIdx - 5) hasDweltClosestPass = false;
         const playBtn = document.getElementById('play-pause-text');
         if (playBtn) playBtn.textContent = 'PLAY';
         const icon = document.getElementById('play-pause-icon');
@@ -951,6 +993,33 @@ function updateManeuverMarkers(events) {
       maneuverMarkerGroup.add(markerArrow);
     }
   });
+}
+
+function showClosestApproachBanner(type) {
+  const banner = document.getElementById('closest-approach-dwell-banner');
+  const icon = document.getElementById('dwell-banner-icon');
+  const text = document.getElementById('dwell-banner-text');
+  if (!banner || !text) return;
+
+  banner.style.display = 'flex';
+  banner.classList.remove('danger', 'safe');
+
+  if (type === 'passive') {
+    banner.classList.add('danger');
+    if (icon) icon.textContent = '💥';
+    const distText = minPassiveDistanceM >= 1000.0 ? `${(minPassiveDistanceM / 1000.0).toFixed(2)} km` : `${minPassiveDistanceM.toFixed(1)} m`;
+    text.textContent = `COLLISION COURSE IMPACT POINT: ${distText} (PASSIVE COLLISION DWELL)`;
+  } else {
+    banner.classList.add('safe');
+    if (icon) icon.textContent = '🎯';
+    const distText = minControlledDistanceM >= 1000.0 ? `${(minControlledDistanceM / 1000.0).toFixed(2)} km` : `${minControlledDistanceM.toFixed(1)} m`;
+    text.textContent = `CLOSEST APPROACH TO SATELLITE: ${distText} (HOLDING VIEW)`;
+  }
+}
+
+function hideClosestApproachBanner() {
+  const banner = document.getElementById('closest-approach-dwell-banner');
+  if (banner) banner.style.display = 'none';
 }
 
 function showEncounterSummary() {
@@ -1183,6 +1252,28 @@ function animate(timestamp) {
   lastRenderTime = now;
 
   if (telemetryFrames.length > 0 && isPlaying) {
+    // 1. Encounter Closest Approach Dwell: Hold view for 1.8 seconds at closest approach
+    const isAtCtrlClosest = (currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl && closestCtrlFrameIdx >= 0);
+    const isAtPassClosest = (currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass && closestPassFrameIdx >= 0 && Math.abs(closestPassFrameIdx - closestCtrlFrameIdx) > 2);
+
+    if (isAtCtrlClosest || isAtPassClosest) {
+      closestDwellTimer += deltaRealSec;
+      showClosestApproachBanner(isAtCtrlClosest ? 'controlled' : 'passive');
+
+      // Keep rendering at 60 FPS without advancing the frame index, allowing user to rotate/inspect
+      updateSimulationFrame(0.0);
+      controls.update();
+      renderer.render(scene, camera);
+
+      if (closestDwellTimer >= 1.8) {
+        closestDwellTimer = 0.0;
+        if (isAtCtrlClosest) hasDweltClosestCtrl = true;
+        if (isAtPassClosest) hasDweltClosestPass = true;
+        hideClosestApproachBanner();
+      }
+      return;
+    }
+
     const frame = telemetryFrames[currentFrameIdx];
     const frameDt = (frame && frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 2.0;
     const activeSpeed = playbackSpeed; // strictly user-selected speed
@@ -1192,11 +1283,26 @@ function animate(timestamp) {
       frameTimeAccumulator -= frameDt;
       currentFrameIdx++;
 
+      // Check if advancing into a closest approach frame
+      if ((currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl) ||
+          (currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass && Math.abs(closestPassFrameIdx - closestCtrlFrameIdx) > 2)) {
+        frameTimeAccumulator = 0.0;
+        break;
+      }
+
       // Dynamically generate future frames so simulation continues forward INDEFINITELY!
       // Never loop back to frame 0; keep propagating until user explicitly clicks PAUSE
       while (currentFrameIdx >= telemetryFrames.length - 10) {
         generateNextOrbitalFrame();
       }
+    }
+
+    // Re-arm closest approach dwell if user manually jumped / scrubbed backwards
+    if (closestCtrlFrameIdx >= 0 && currentFrameIdx < closestCtrlFrameIdx - 5) {
+      hasDweltClosestCtrl = false;
+    }
+    if (closestPassFrameIdx >= 0 && currentFrameIdx < closestPassFrameIdx - 5) {
+      hasDweltClosestPass = false;
     }
 
     const nextFrame = telemetryFrames[Math.min(telemetryFrames.length - 1, currentFrameIdx + 1)];
@@ -2234,6 +2340,10 @@ function setupUIControls() {
       currentFrameIdx = 0;
       summaryShown = false;
       shouldResetCamera = true;
+      hasDweltClosestCtrl = false;
+      hasDweltClosestPass = false;
+      closestDwellTimer = 0.0;
+      hideClosestApproachBanner();
       document.getElementById('encounter-summary-card').style.display = 'none';
       isPlaying = true;
       document.getElementById('play-pause-text').textContent = 'PAUSE';
