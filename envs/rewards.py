@@ -1,24 +1,19 @@
 """
 Reinforcement Learning Reward Function for Fast Autonomous Collision Avoidance.
 
-Redesigned by RL Specialist based on operational orbital mechanics:
-1. Direct Risk Reduction Maximization:
-   R_risk_reduction = w_risk_reduction * (Risk_t - Risk_{t+1})
-   Directly rewards actions proportional to the magnitude of risk minimized.
-   The higher the risk minimized, the higher the reward.
-2. Continuous Non-Saturating Clearance Potential:
-   Sublinear clearance metric b / (b + R_ref) guarantees strong, non-vanishing
-   policy gradient across the entire operational envelope (0 to 1,000+ m) without
-   the artificial 50m saturation cliff.
-3. Linear Propellant Expenditure Penalty:
-   Strongly penalizes unnecessary thruster firing, incentivizing the agent
-   to execute decisive, early burns and coast once safety is guaranteed.
-4. Action Smoothness Penalty Removed:
-   Eliminated action-change damping (w_smooth = 0.0) so the policy can fire
-   instantaneous, sharp impulsive maneuvers without resistance.
-5. Potential-Based Reward Shaping (PBRS):
+Fine-tuned for Dual-Regime Collision Avoidance & Fuel Conservation:
+1. Threat / Evasive Regime (Risk above safety threshold):
+   - Thrusters HAVE to fire to minimize risk.
+   - Direct Risk Reduction Reward: R_risk_reduction = w_risk_reduction * (Risk_t - Risk_{t+1})
+   - Inaction Penalty: Idling when risk is high incurs an active inaction penalty.
+   - Modest base fuel penalty so safety dominates evasive action.
+2. Safe / Coasting Regime (Risk minimized below threshold: Pc <= pc_safe_threshold & miss >= r_safe_target_m):
+   - Safety target achieved: clearance potential saturates (no reward for wasteful burning into deep space).
+   - Fuel matters: Further thrusting is actively punished with a heavy Excess Thrust Penalty.
+   - Coasting Bonus: Satellite is rewarded for preserving fuel and coasting safely along its new orbit.
+3. Potential-Based Reward Shaping (PBRS):
    Maintains telescoping shaping gamma * Phi(s') - Phi(s) for policy invariance.
-6. Catastrophic Collision Penalty (-1000) & Safe Encounter Completion Bonus (+200).
+4. Terminal bonuses: Catastrophic Collision Penalty (-1000) & Safe Encounter Completion Bonus (+200).
 """
 
 from dataclasses import dataclass
@@ -31,15 +26,19 @@ class RewardWeights:
     """Weights and parameters for the risk-minimizing reward function."""
     w_terminal_collision: float = 1000.0
     w_terminal_safe: float = 200.0
-    w_risk_reduction: float = 50.0  # Reward proportional to risk minimized (User suggestion)
+    w_risk_reduction: float = 50.0  # Reward proportional to risk minimized
     w_miss: float = 20.0            # Continuous clearance potential weight
     w_risk: float = 25.0            # Potential risk penalty weight
-    w_fuel: float = 10.0            # Linear fuel consumption penalty (User suggestion)
+    w_fuel: float = 10.0            # Base linear fuel consumption penalty
+    w_excess_thrust: float = 40.0   # Heavy punishment for thrusting after risk is minimized
+    w_coasting_bonus: float = 2.0   # Positive reward for coasting once safe
+    w_inaction_penalty: float = 5.0 # Penalty for idling when risk is critically high
     w_orbit: float = 0.05           # Low orbit slot deviation penalty
     w_smooth: float = 0.0           # Smoothness removed per user instruction
     gamma_discount: float = 0.99
     r_ref_m: float = 250.0          # Sublinear clearance scale distance (m)
-    pc_safe_threshold: float = 1e-6 # Target safe Pc threshold
+    r_safe_target_m: float = 500.0  # Safe clearance target where risk is minimized (m)
+    pc_safe_threshold: float = 1e-5 # Target safe Pc threshold
     delta_v_max_mps: float = 5.0    # Max delta-v per step
     orbit_dev_max_m: float = 2000.0
     # Legacy aliases for backward compatibility with existing tests
@@ -58,6 +57,10 @@ class RewardBreakdown:
     smooth_penalty: float
     terminal_reward: float
     delta_risk: float
+    excess_thrust_penalty: float = 0.0
+    coasting_bonus: float = 0.0
+    inaction_penalty: float = 0.0
+    is_safe: bool = False
 
 
 class CollisionAvoidanceReward:
@@ -73,29 +76,41 @@ class CollisionAvoidanceReward:
     def compute_risk(self, miss_distance_m: float, pc_value: float) -> float:
         """
         Quantifies composite encounter risk in [0, 1+]:
-        - Foster collision probability log-scale risk (ranges from 0 at Pc <= 1e-8 to 1.0 at Pc = 1.0)
-        - B-plane miss distance proximity deficit (ranges from 0 at miss >= 500m to 1.0 at miss = 0m)
+        - Foster collision probability log-scale risk (ranges from 0 at Pc <= pc_safe_threshold to 1.0 at Pc = 1.0)
+        - B-plane miss distance proximity deficit (ranges from 0 at miss >= r_safe_target_m to 1.0 at miss = 0m)
         """
         log_pc = np.log10(max(1e-12, min(1.0, pc_value)))
-        log_safe = np.log10(self.w.pc_safe_threshold)  # -6.0 or -8.0
-        # Risk from Pc: normalized to [0, 1.0] over [1e-6, 1.0]
+        log_safe = np.log10(self.w.pc_safe_threshold)  # e.g. -5.0 or -6.0
+        # Risk from Pc: normalized to [0, 1.0] over [pc_safe_threshold, 1.0]
         risk_pc = max(0.0, (log_pc - log_safe) / (-log_safe))
 
-        # Risk from miss distance proximity deficit: 1.0 when miss=0, 0.0 when miss >= target_clearance
-        r_target = max(50.0, 2.0 * self.w.r_ref_m)  # default 500m
+        # Risk from miss distance proximity deficit: 1.0 when miss=0, 0.0 when miss >= r_safe_target_m
+        r_target = max(50.0, self.w.r_safe_target_m)  # default 500m
         risk_prox = max(0.0, (r_target - min(r_target, miss_distance_m)) / r_target)
 
         # Composite risk index: 65% collision probability weight + 35% geometric proximity deficit
         return float(0.65 * risk_pc + 0.35 * risk_prox)
 
+    def is_risk_minimized(self, miss_distance_m: float, pc_value: float) -> bool:
+        """
+        Returns True if risk has been minimized to the safe operational threshold:
+        1. Collision probability Pc <= pc_safe_threshold (e.g. <= 1e-5)
+        2. Miss distance >= r_safe_target_m (e.g. >= 500m)
+        """
+        return bool(pc_value <= self.w.pc_safe_threshold and miss_distance_m >= self.w.r_safe_target_m)
+
     def compute_potential(self, miss_distance_m: float, pc_value: float) -> float:
         """
         Smooth, non-saturating safety potential Phi(s):
-        - Sublinear clearance b / (b + R_ref): continuously rewards expanding miss distance
-          from 0 to 1,000+ meters with diminishing returns, avoiding artificial saturation cliff.
+        - Sublinear clearance min(r_target, b) / (min(r_target, b) + R_ref):
+          rewards expanding miss distance up to the safe target radius r_safe_target_m.
+          Once safety is achieved (miss >= r_safe_target_m), clearance saturates
+          so that the agent is not rewarded for unnecessary burning into deep space.
         - Negative risk penalty based on composite risk.
         """
-        clearance = miss_distance_m / (miss_distance_m + self.w.r_ref_m)
+        r_target = max(50.0, self.w.r_safe_target_m)
+        effective_miss = min(r_target, max(0.0, miss_distance_m))
+        clearance = effective_miss / (effective_miss + self.w.r_ref_m)
         risk = self.compute_risk(miss_distance_m, pc_value)
         return float(self.w.w_miss * clearance - self.w.w_risk * risk)
 
@@ -116,10 +131,10 @@ class CollisionAvoidanceReward:
         is_collision: bool,
     ) -> Tuple[float, RewardBreakdown]:
         """
-        Computes total reward for the current step.
-
-        Returns:
-            (total_reward, RewardBreakdown)
+        Computes total reward for the current step under the fine-tuned dual-regime policy:
+        - When risk is high: thrusters must fire to reduce risk (risk reduction reward, inaction penalty).
+        - Once risk is minimized to the threshold: clearance saturates, coasting is rewarded,
+          and any further thrusting is punished.
         """
         # 1. Direct Risk Reduction Reward ("higher it minimizes more reward it gets")
         current_risk = self.compute_risk(current_miss_m, current_pc)
@@ -132,17 +147,41 @@ class CollisionAvoidanceReward:
         shaping_reward = self.w.gamma_discount * current_potential - self._previous_potential
         self._previous_potential = current_potential
 
-        # 3. Fuel penalty: proportional to Delta-v consumed
-        fuel_penalty = -self.w.w_fuel * (delta_v_spent_mps / max(0.1, self.w.delta_v_max_mps))
+        # Check if risk has been minimized to the operational target
+        is_safe = self.is_risk_minimized(current_miss_m, current_pc)
 
-        # 4. Orbit deviation penalty (minimal during evasive maneuver)
+        # 3. Base Fuel penalty: proportional to Delta-v consumed
+        dv_ratio = delta_v_spent_mps / max(0.1, self.w.delta_v_max_mps)
+        fuel_penalty = -self.w.w_fuel * dv_ratio
+
+        # 4. Dual-Regime Thrust Punishment vs Inaction Enforcement:
+        excess_thrust_penalty = 0.0
+        coasting_bonus = 0.0
+        inaction_penalty = 0.0
+
+        if is_safe:
+            # Safe regime: Risk is already minimized!
+            # Fuel matters and further thrust is punished!
+            if delta_v_spent_mps > 0.005:
+                # Active punishment for wasting fuel when safety is already guaranteed
+                excess_thrust_penalty = -self.w.w_excess_thrust * dv_ratio
+            else:
+                # Reward for coasting quietly and conserving propellant
+                coasting_bonus = +self.w.w_coasting_bonus
+        else:
+            # Threat regime: Thrusters HAVE to fire to minimize risk!
+            # If the satellite idly drifts toward collision without maneuvering, penalize inaction
+            if delta_v_spent_mps < 0.005 and current_risk > 0.05:
+                inaction_penalty = -self.w.w_inaction_penalty * current_risk
+
+        # 5. Orbit deviation penalty (minimal during evasive maneuver, scales with displacement)
         orbit_ratio = min(2.0, max(0.0, orbit_deviation_m) / max(1.0, self.w.orbit_dev_max_m))
         orbit_penalty = -self.w.w_orbit * orbit_ratio
 
-        # 5. Action smoothness penalty (0.0: removed per user instruction)
+        # 6. Action smoothness penalty
         smooth_penalty = -self.w.w_smooth * float(np.sum((current_action - previous_action)**2))
 
-        # 6. Terminal bonuses / penalties at TCA
+        # 7. Terminal bonuses / penalties at TCA
         terminal_reward = 0.0
         if is_terminal:
             if is_collision:
@@ -150,7 +189,17 @@ class CollisionAvoidanceReward:
             elif (not is_collision) and (current_miss_m >= self.w.r_safe_m) and (current_pc <= self.w.pc_acceptable):
                 terminal_reward = +self.w.w_terminal_safe
 
-        total = shaping_reward + risk_reduction_reward + fuel_penalty + orbit_penalty + smooth_penalty + terminal_reward
+        total = (
+            shaping_reward
+            + risk_reduction_reward
+            + fuel_penalty
+            + excess_thrust_penalty
+            + coasting_bonus
+            + inaction_penalty
+            + orbit_penalty
+            + smooth_penalty
+            + terminal_reward
+        )
 
         breakdown = RewardBreakdown(
             total_reward=float(total),
@@ -161,6 +210,10 @@ class CollisionAvoidanceReward:
             smooth_penalty=float(smooth_penalty),
             terminal_reward=float(terminal_reward),
             delta_risk=float(delta_risk),
+            excess_thrust_penalty=float(excess_thrust_penalty),
+            coasting_bonus=float(coasting_bonus),
+            inaction_penalty=float(inaction_penalty),
+            is_safe=is_safe,
         )
 
         return float(total), breakdown
