@@ -724,7 +724,7 @@ function loadTelemetryPayload(data) {
     const legPol = document.getElementById('legend-policy-name');
     if (legPol) {
       const selPol = document.getElementById('select-policy');
-      legPol.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*)/, '') : 'CONTROLLED';
+      legPol.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*|Optimal:\s*)/, '') : 'CONTROLLED';
     }
 
     const summaryCard = document.getElementById('encounter-summary-card');
@@ -1831,7 +1831,7 @@ function renderComparativeSkyDomes(frame, physicalDistM) {
   const ctrlTitle = document.getElementById('controlled-dome-title');
   if (ctrlTitle) {
     const selPol = document.getElementById('select-policy');
-    ctrlTitle.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*)/, '') : 'CONTROLLED';
+    ctrlTitle.textContent = selPol ? selPol.options[selPol.selectedIndex].text.replace(/^(RL:\s*|Baseline:\s*|Optimal:\s*)/, '') : 'CONTROLLED';
   }
 
   const ctrlStatusBadge = document.getElementById('controlled-status-badge');

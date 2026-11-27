@@ -311,6 +311,92 @@ class CWMPCBaselinePolicy(BaseCollisionAvoidancePolicy):
         return np.zeros(3, dtype=np.float32)
 
 
+class AnalyticalOptimalCAMPolicy(BaseCollisionAvoidancePolicy):
+    """
+    Operational Analytical Minimum-Fuel Collision Avoidance Maneuver (CAM).
+
+    Mirrors real-world flight-system conjunction guidance (CARA / ESA CREAM style):
+    1. Computes the closed-form Clohessy-Wiltshire B-plane sensitivity matrix
+           K = M_B @ Phi_rv(tau) in R^{2x3}
+       where tau = t_TCA - t is the remaining warning time.
+    2. Uses the SVD dominant singular direction v_1 (maximum miss-distance gain
+       sigma_1 per unit Delta-v, naturally exploiting orbital +3*tau coupling).
+    3. Executes the exact minimum-norm impulse at early lead time along a single
+       locked direction to reach safe standoff (miss >= 500 m, Pc <= 1e-6),
+       then immediately shuts down thrusters and coasts passively past TCA.
+    """
+
+    def __init__(
+        self,
+        r_target_m: float = 500.0,
+        r_safe_coast_m: float = 450.0,
+        pc_threshold: float = 1e-6,
+        max_delta_v_step_mps: float = 2.0,
+        deadzone: float = 0.10,
+    ):
+        self.r_target_m = float(r_target_m)
+        self.r_safe_coast_m = float(r_safe_coast_m)
+        self.pc_threshold = float(pc_threshold)
+        self.max_delta_v_step_mps = float(max_delta_v_step_mps)
+        self.deadzone = float(deadzone)
+        self._locked_dir_lvlh: Optional[np.ndarray] = None
+        self._safe_achieved: bool = False
+
+    def reset(self) -> None:
+        self._locked_dir_lvlh = None
+        self._safe_achieved = False
+
+    def act(self, obs: np.ndarray, info: Dict[str, Any]) -> np.ndarray:
+        time_to_tca = float(info.get("time_to_tca_s", 0.0))
+        pc = float(info.get("pc", 0.0))
+        miss_dist = float(info.get("miss_distance_m", 0.0))
+
+        # Once safe standoff is achieved, lock thrusters off and coast cleanly past TCA
+        if self._safe_achieved or (miss_dist >= self.r_safe_coast_m and pc <= self.pc_threshold):
+            self._safe_achieved = True
+            return np.zeros(3, dtype=np.float32)
+
+        if time_to_tca <= 1.0:
+            return np.zeros(3, dtype=np.float32)
+
+        # Wait at most for initial EKF convergence unless warning horizon is tight
+        pos_sigma_norm = float(obs[6])
+        if time_to_tca > 90.0 and pos_sigma_norm > 0.75:
+            return np.zeros(3, dtype=np.float32)
+
+        v_rel_est = obs[3:6] * 1000.0
+        i_B, j_B, _ = b_plane_basis(v_rel_est)
+        M_B = np.vstack([i_B, j_B])
+
+        n_motion = 0.0011  # LEO mean motion [rad/s]
+        Phi = cw_state_transition_matrix(time_to_tca, n_motion)
+        K = M_B @ Phi[0:3, 3:6]
+
+        # SVD: v_1 yields maximum B-plane displacement per m/s (singular value sigma_1)
+        _, S, Vt = np.linalg.svd(K, full_matrices=False)
+        sigma_1 = float(S[0]) if len(S) > 0 and S[0] > 1e-6 else max(1.0, time_to_tca)
+        v_opt = Vt[0, :]
+
+        # Lock a single burn direction across the entire maneuver so thrust never wanders
+        if self._locked_dir_lvlh is None:
+            self._locked_dir_lvlh = v_opt / max(1e-9, float(np.linalg.norm(v_opt)))
+        burn_dir = self._locked_dir_lvlh
+
+        # Exact minimum Delta-v needed to reach r_target_m from current projected miss
+        deficit_m = max(0.0, self.r_target_m - miss_dist)
+        if deficit_m < 1e-3 and pc <= self.pc_threshold:
+            self._safe_achieved = True
+            return np.zeros(3, dtype=np.float32)
+
+        dv_req = max(0.05, deficit_m / sigma_1)
+        eff_frac = min(1.0, dv_req / self.max_delta_v_step_mps)
+
+        # Invert environment deadzone [deadzone, 1.0] -> [0.0, 1.0] for exact Delta-v delivery
+        act_mag = self.deadzone + (1.0 - self.deadzone) * eff_frac
+        act = burn_dir * min(1.0, act_mag)
+        return act.astype(np.float32)
+
+
 def evaluate_policy_monte_carlo(
     policy: BaseCollisionAvoidancePolicy,
     env: AsteroidDodgerEnv,

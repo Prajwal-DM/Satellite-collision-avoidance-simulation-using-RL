@@ -13,6 +13,7 @@ from agents.baselines import (
     OptimalBPlanePolicy,
     ThresholdPcPolicy,
     CWMPCBaselinePolicy,
+    AnalyticalOptimalCAMPolicy,
     evaluate_policy_monte_carlo,
 )
 
@@ -105,6 +106,7 @@ def test_classical_baselines_execution():
         OptimalBPlanePolicy(),
         ThresholdPcPolicy(),
         CWMPCBaselinePolicy(),
+        AnalyticalOptimalCAMPolicy(),
     ]
 
     for pol in policies:

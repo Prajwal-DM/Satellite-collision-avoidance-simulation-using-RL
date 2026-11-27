@@ -29,6 +29,7 @@ from agents.baselines import (
     OptimalBPlanePolicy,
     ThresholdPcPolicy,
     CWMPCBaselinePolicy,
+    AnalyticalOptimalCAMPolicy,
 )
 from agents.evaluate import RLAgentPolicyWrapper
 from viz.telemetry_logger import TelemetryLogger
@@ -72,6 +73,8 @@ def get_policy(policy_name: str):
         pol = ThresholdPcPolicy(pc_threshold=1e-4)
     elif policy_name == "cw_mpc":
         pol = CWMPCBaselinePolicy()
+    elif policy_name == "analytical_optimal":
+        pol = AnalyticalOptimalCAMPolicy()
     elif policy_name == "ppo":
         model_path = Path("agents/models/ppo_asteroid_dodger.zip")
         if model_path.exists():
