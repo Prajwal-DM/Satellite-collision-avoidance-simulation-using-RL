@@ -8,7 +8,7 @@
 
 // Global State
 let scene, camera, renderer, controls;
-let earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowMesh;
+let earthGroup, earthMesh, satGroup, asteroidMesh, plumeMesh, covEllipsoidMesh, thrustArrowMesh;
 let accelArrowGroup;
 let dimensionRulerGroup, dimensionRulerLine, dimensionRulerSprite;
 let lastBurnInfo = null;
@@ -17,6 +17,8 @@ let satControlledTubeGroup, satPassiveTubeGroup, astTubeGroup;
 let satGhostGroup, tcaMarkerGroup;
 let maneuverMarkerGroup;
 let telemetryFrames = [];
+let satNominalVelocities = [];
+let builtTrajectoryFrameCount = 0;
 let maneuverEvents = [];
 let passiveOrbitPoints = [];
 let episodeSummary = {};
@@ -29,9 +31,11 @@ let currentFrameIdx = 0;
 let isPlaying = true;
 let playbackSpeed = 1.0;
 let cameraMode = 'chase';
+let showSeparationBox = true;
 let prevCameraTarget = null;
 let shouldResetCamera = true;
 let summaryShown = false;
+let floatingOrigin = new THREE.Vector3(0, 0, 0); // Double-precision ECI scene anchor to eliminate Float32 jitter
 
 // Closest Approach Encounter Dwell & Freeze-Frame Tracking
 let closestCtrlFrameIdx = -1;
@@ -242,6 +246,9 @@ function createStarfield() {
 }
 
 function createEarth() {
+  earthGroup = new THREE.Group();
+  scene.add(earthGroup);
+
   // Earth radius: 6378.137 km -> ~63.78 units in cosmic scale
   const rEarth = 6378.137 * 1000.0 * SCALE_COSMIC;
   const earthGeo = new THREE.SphereGeometry(rEarth, 48, 48);
@@ -254,7 +261,7 @@ function createEarth() {
   });
   earthMesh = new THREE.Mesh(earthGeo, earthMat);
   earthMesh.position.set(0, 0, 0);
-  scene.add(earthMesh);
+  earthGroup.add(earthMesh);
 
   // Atmosphere Glow Rim
   const atmosGeo = new THREE.SphereGeometry(rEarth * 1.02, 32, 32);
@@ -265,7 +272,7 @@ function createEarth() {
     side: THREE.BackSide,
   });
   const atmosMesh = new THREE.Mesh(atmosGeo, atmosMat);
-  scene.add(atmosMesh);
+  earthGroup.add(atmosMesh);
 }
 
 function createSpacecraft() {
@@ -537,76 +544,482 @@ function updateDimensionSprite(sprite, text) {
 }
 
 /**
- * Builds a bold 3D volumetric tube mesh from a list of 3D points.
- * Solves the WebGL 1-pixel hairline limitation by generating real 3D geometry.
+ * Computes time-aware ECI velocities (m/s) along nominal passive trajectory frames
+ * so Cubic Hermite interpolation is smooth across non-uniform dt intervals (e.g., TCA inserts).
  */
-function createVolumetricTrajectoryTube(points, options = {}) {
+function computeNominalVelocities(frames) {
+  const n = frames.length;
+  const vels = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const f = frames[i];
+    if (f.satellite && f.satellite.v_nominal_eci && f.satellite.v_nominal_eci.length === 3) {
+      vels[i] = f.satellite.v_nominal_eci;
+      continue;
+    }
+    if (n < 2) {
+      vels[i] = (f.satellite && f.satellite.v_eci) ? f.satellite.v_eci : [0, 0, 0];
+      continue;
+    }
+    const ti = (f.time_s !== undefined) ? f.time_s : (f.sim_time_s || 0);
+    let iPrev = i - 1;
+    while (iPrev > 0) {
+      const tp = (frames[iPrev].time_s !== undefined) ? frames[iPrev].time_s : (frames[iPrev].sim_time_s || 0);
+      if (ti - tp >= 0.5) break;
+      iPrev--;
+    }
+    let iNext = i + 1;
+    while (iNext < n - 1) {
+      const tn = (frames[iNext].time_s !== undefined) ? frames[iNext].time_s : (frames[iNext].sim_time_s || 0);
+      if (tn - ti >= 0.5) break;
+      iNext++;
+    }
+    iPrev = Math.max(0, iPrev);
+    iNext = Math.min(n - 1, iNext);
+    const tPrev = (frames[iPrev].time_s !== undefined) ? frames[iPrev].time_s : (frames[iPrev].sim_time_s || 0);
+    const tNext = (frames[iNext].time_s !== undefined) ? frames[iNext].time_s : (frames[iNext].sim_time_s || 0);
+    const span = tNext - tPrev;
+    const rPrev = (frames[iPrev].satellite && frames[iPrev].satellite.r_nominal_eci) || frames[iPrev].satellite.r_eci;
+    const rNext = (frames[iNext].satellite && frames[iNext].satellite.r_nominal_eci) || frames[iNext].satellite.r_eci;
+    if (span > 1e-4) {
+      vels[i] = [
+        (rNext[0] - rPrev[0]) / span,
+        (rNext[1] - rPrev[1]) / span,
+        (rNext[2] - rPrev[2]) / span,
+      ];
+    } else {
+      vels[i] = (f.satellite && f.satellite.v_eci) ? f.satellite.v_eci : [0, 0, 0];
+    }
+  }
+  return vels;
+}
+
+/**
+ * Evaluates Cubic Hermite position and velocity at normalized alpha in [0, 1] over interval dt (s).
+ * Shared identically by trajectory mesh sampling and per-frame object animation so spacecraft stay
+ * locked onto their rendered trajectory line with sub-centimeter fidelity.
+ */
+function evalHermiteState(r0, v0, r1, v1, dt, alpha) {
+  if (!r1 || !v1 || dt <= 1e-6 || dt > 120.0) {
+    return { r: [r0[0], r0[1], r0[2]], v: [v0[0], v0[1], v0[2]] };
+  }
+  const a = Math.max(0.0, Math.min(1.0, alpha));
+  const a2 = a * a;
+  const a3 = a2 * a;
+
+  const h00 = 2.0 * a3 - 3.0 * a2 + 1.0;
+  const h10 = a3 - 2.0 * a2 + a;
+  const h01 = -2.0 * a3 + 3.0 * a2;
+  const h11 = a3 - a2;
+
+  const dh00 = (6.0 * a2 - 6.0 * a) / dt;
+  const dh10 = 3.0 * a2 - 4.0 * a + 1.0;
+  const dh01 = (-6.0 * a2 + 6.0 * a) / dt;
+  const dh11 = 3.0 * a2 - 2.0 * a;
+
+  return {
+    r: [
+      h00 * r0[0] + h10 * (dt * v0[0]) + h01 * r1[0] + h11 * (dt * v1[0]),
+      h00 * r0[1] + h10 * (dt * v0[1]) + h01 * r1[1] + h11 * (dt * v1[1]),
+      h00 * r0[2] + h10 * (dt * v0[2]) + h01 * r1[2] + h11 * (dt * v1[2]),
+    ],
+    v: [
+      dh00 * r0[0] + dh10 * v0[0] + dh01 * r1[0] + dh11 * v1[0],
+      dh00 * r0[1] + dh10 * v0[1] + dh01 * r1[1] + dh11 * v1[1],
+      dh00 * r0[2] + dh10 * v0[2] + dh01 * r1[2] + dh11 * v1[2],
+    ],
+  };
+}
+
+/**
+ * Generates dense Float64 ECI scene-unit points along an interval range [startIdx .. endIdx]
+ * using the exact same Cubic Hermite evaluator used by frame interpolation.
+ */
+function sampleHermiteTrajectoryPoints(frames, startIdx, endIdx, getStateAtIdx) {
+  const pts = [];
+  if (!frames || endIdx <= startIdx) return pts;
+
+  for (let i = startIdx; i < endIdx; i++) {
+    const f0 = frames[i];
+    const f1 = frames[i + 1];
+    const t0 = (f0.time_s !== undefined) ? f0.time_s : (f0.sim_time_s || 0);
+    const t1 = (f1.time_s !== undefined) ? f1.time_s : (f1.sim_time_s || 0);
+    const dt = (t1 > t0) ? (t1 - t0) : ((f0.dt_s && f0.dt_s > 0) ? f0.dt_s : 2.0);
+
+    const s0 = getStateAtIdx(i);
+    const s1 = getStateAtIdx(i + 1);
+    const subSteps = Math.max(2, Math.min(32, Math.ceil(dt / 0.25)));
+
+    const stepStart = (i === startIdx) ? 0 : 1;
+    for (let s = stepStart; s <= subSteps; s++) {
+      const alpha = s / subSteps;
+      const st = evalHermiteState(s0.r, s0.v, s1.r, s1.v, dt, alpha);
+      pts.push(new THREE.Vector3(
+        st.r[0] * SCALE_COSMIC,
+        st.r[1] * SCALE_COSMIC,
+        st.r[2] * SCALE_COSMIC
+      ));
+    }
+  }
+  return pts;
+}
+
+/**
+ * Decimates a point array by stride while always keeping the first and last point
+ * so adjacent trajectory chunks join seamlessly.
+ */
+function decimatePoints(pts, stride) {
+  if (stride <= 1 || pts.length <= 2) return pts;
+  const out = [pts[0]];
+  for (let i = stride; i < pts.length - 1; i += stride) {
+    out.push(pts[i]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/**
+ * Builds an indexed cylindrical tube BufferGeometry directly from local polyline points
+ * using parallel-transport frames (zero secondary spline overshoot). Supports dashed runs by
+ * subdividing into clean dash intervals of length dashOnLen / dashOffLen.
+ */
+function buildPolylineTubeGeometry(localPts, radius, radialSegments, isDashed, dashOnLen, dashOffLen) {
+  const geo = new THREE.BufferGeometry();
+  if (!localPts || localPts.length < 2) return geo;
+
+  // Build list of contiguous polyline runs (either one run for solid, or clipped dash runs)
+  const runs = [];
+  if (!isDashed || !dashOnLen || !dashOffLen) {
+    runs.push(localPts);
+  } else {
+    const cycle = dashOnLen + dashOffLen;
+    let cumDist = 0.0;
+    let curRun = null;
+
+    for (let i = 0; i < localPts.length - 1; i++) {
+      const p0 = localPts[i];
+      const p1 = localPts[i + 1];
+      const segLen = p0.distanceTo(p1);
+      if (segLen < 1e-10) continue;
+
+      let posInCycle = cumDist % cycle;
+      let s = 0.0;
+      let guard = 0;
+      while (s < segLen - 1e-10 && guard++ < 10000) {
+        if (posInCycle >= cycle - 1e-12) posInCycle = 0.0;
+        const inDash = posInCycle < (dashOnLen - 1e-12);
+        const distToEdge = inDash ? (dashOnLen - posInCycle) : (cycle - posInCycle);
+        const remaining = segLen - s;
+
+        if (distToEdge >= remaining - 1e-12) {
+          if (inDash) {
+            const q0 = new THREE.Vector3().lerpVectors(p0, p1, s / segLen);
+            const q1 = p1.clone();
+            if (!curRun) curRun = [q0, q1];
+            else curRun.push(q1);
+          } else if (curRun) {
+            if (curRun.length >= 2) runs.push(curRun);
+            curRun = null;
+          }
+          break;
+        }
+
+        const step = Math.max(1e-9, distToEdge);
+        if (inDash) {
+          const a0 = s / segLen;
+          const a1 = (s + step) / segLen;
+          const q0 = new THREE.Vector3().lerpVectors(p0, p1, a0);
+          const q1 = new THREE.Vector3().lerpVectors(p0, p1, a1);
+          if (!curRun) curRun = [q0, q1];
+          else curRun.push(q1);
+          if (curRun.length >= 2) runs.push(curRun);
+          curRun = null;
+          posInCycle = dashOnLen;
+        } else {
+          if (curRun) {
+            if (curRun.length >= 2) runs.push(curRun);
+            curRun = null;
+          }
+          posInCycle = 0.0;
+        }
+        s += step;
+      }
+      cumDist += segLen;
+    }
+    if (curRun && curRun.length >= 2) runs.push(curRun);
+  }
+
+  if (runs.length === 0) return geo;
+
+  const stride = radialSegments + 1;
+  let totalVerts = 0;
+  let totalTris = 0;
+  for (let r = 0; r < runs.length; r++) {
+    const m = runs[r].length;
+    if (m < 2) continue;
+    totalVerts += m * stride;
+    totalTris += (m - 1) * radialSegments * 2;
+  }
+  if (totalVerts === 0) return geo;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const indices = (totalVerts > 65535) ? new Uint32Array(totalTris * 3) : new Uint16Array(totalTris * 3);
+
+  let vOffset = 0;
+  let iOffset = 0;
+  const T = new THREE.Vector3();
+  const prevT = new THREE.Vector3(0, 0, 1);
+  const N = new THREE.Vector3();
+  const B = new THREE.Vector3();
+  const tmp = new THREE.Vector3();
+
+  for (let r = 0; r < runs.length; r++) {
+    const pts = runs[r];
+    const m = pts.length;
+    if (m < 2) continue;
+
+    const runBaseVert = vOffset;
+    for (let p = 0; p < m; p++) {
+      if (p === 0) {
+        T.subVectors(pts[1], pts[0]);
+      } else if (p === m - 1) {
+        T.subVectors(pts[m - 1], pts[m - 2]);
+      } else {
+        T.subVectors(pts[p + 1], pts[p - 1]);
+      }
+      const lenSq = T.lengthSq();
+      if (lenSq > 1e-20) {
+        T.multiplyScalar(1.0 / Math.sqrt(lenSq));
+        prevT.copy(T);
+      } else {
+        T.copy(prevT);
+      }
+
+      if (p === 0) {
+        tmp.set(Math.abs(T.x) < 0.9 ? 1 : 0, Math.abs(T.x) < 0.9 ? 0 : 1, 0);
+        N.crossVectors(T, tmp).normalize();
+      } else {
+        const dot = N.dot(T);
+        N.addScaledVector(T, -dot);
+        if (N.lengthSq() < 1e-16) {
+          tmp.set(Math.abs(T.x) < 0.9 ? 1 : 0, Math.abs(T.x) < 0.9 ? 0 : 1, 0);
+          N.crossVectors(T, tmp).normalize();
+        } else {
+          N.normalize();
+        }
+      }
+      B.crossVectors(T, N).normalize();
+
+      const pt = pts[p];
+      for (let s = 0; s <= radialSegments; s++) {
+        const theta = (s / radialSegments) * Math.PI * 2.0;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+
+        const nx = cosT * N.x + sinT * B.x;
+        const ny = cosT * N.y + sinT * B.y;
+        const nz = cosT * N.z + sinT * B.z;
+
+        const v3 = vOffset * 3;
+        positions[v3] = pt.x + radius * nx;
+        positions[v3 + 1] = pt.y + radius * ny;
+        positions[v3 + 2] = pt.z + radius * nz;
+
+        normals[v3] = nx;
+        normals[v3 + 1] = ny;
+        normals[v3 + 2] = nz;
+        vOffset++;
+      }
+    }
+
+    for (let p = 0; p < m - 1; p++) {
+      const row0 = runBaseVert + p * stride;
+      const row1 = row0 + stride;
+      for (let s = 0; s < radialSegments; s++) {
+        const a = row0 + s;
+        const b = row1 + s;
+        const c = row1 + s + 1;
+        const d = row0 + s + 1;
+        indices[iOffset++] = a;
+        indices[iOffset++] = b;
+        indices[iOffset++] = d;
+        indices[iOffset++] = b;
+        indices[iOffset++] = c;
+        indices[iOffset++] = d;
+      }
+    }
+  }
+
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function makeTrajectoryTubeMaterial(options) {
+  return new THREE.MeshStandardMaterial({
+    color: options.color,
+    emissive: options.emissive,
+    emissiveIntensity: options.emissiveIntensity,
+    roughness: 0.25,
+    metalness: 0.2,
+    transparent: options.opacity < 1.0,
+    opacity: options.opacity,
+  });
+}
+
+function ensureChunkLodNear(chunkGroup) {
+  const ud = chunkGroup.userData;
+  if (!ud || ud.lodNear) return;
+  const nearGeo = buildPolylineTubeGeometry(
+    ud.localPts,
+    ud.nearRadius,
+    ud.radialSegments,
+    ud.isDashed,
+    0.0006, // 60 m dashes up close
+    0.0005  // 50 m gaps
+  );
+  const nearMesh = new THREE.Mesh(nearGeo, makeTrajectoryTubeMaterial(ud.matOpts));
+  chunkGroup.add(nearMesh);
+  ud.lodNear = nearMesh;
+}
+
+/**
+ * Builds chunked floating-origin zoom-adaptive 3D trajectories:
+ * - Splits dense Hermite samples into <=60-point (~15s / ~114km) chunks anchored locally
+ *   so GPU Float32 coordinates stay within +-0.6 units (<6 mm precision, zero shake!).
+ * - lodNear (0.4m close-up, built lazily near camera), lodMid (20m), lodFar (300m) + 1px coreLine.
+ */
+function buildChunkedTrajectory(densePts, targetGroup, options = {}) {
   const color = options.color || 0x38bdf8;
-  const emissive = options.emissive || color;
-  const emissiveIntensity = options.emissiveIntensity !== undefined ? options.emissiveIntensity : 0.8;
-  const radius = options.radius || 0.00002;
-  const radialSegments = options.radialSegments || 8;
-  const opacity = options.opacity !== undefined ? options.opacity : 0.9;
+  const matOpts = {
+    color: color,
+    emissive: options.emissive || color,
+    emissiveIntensity: options.emissiveIntensity !== undefined ? options.emissiveIntensity : 0.9,
+    opacity: options.opacity !== undefined ? options.opacity : 0.9,
+  };
+  const nearRadius = options.radius || 0.000004;   // 0.4 m radius up close
+  const midRadius = nearRadius * 50.0;             // 20 m radius at medium zoom
+  const farRadius = nearRadius * 750.0;            // 300 m radius at Earth-orbit zoom
+  const radialSegments = options.radialSegments || 6;
   const isDashed = options.isDashed || false;
 
-  const group = new THREE.Group();
-  if (!points || points.length < 2) return group;
+  if (!densePts || densePts.length < 2 || !targetGroup) return;
 
-  // Filter out any duplicate adjacent points
-  const validPts = [points[0]];
-  for (let i = 1; i < points.length; i++) {
-    if (points[i].distanceToSquared(validPts[validPts.length - 1]) > 1e-10) {
-      validPts.push(points[i]);
+  const CHUNK_PTS = 60;
+  for (let start = 0; start < densePts.length - 1; start += (CHUNK_PTS - 1)) {
+    const end = Math.min(densePts.length - 1, start + CHUNK_PTS - 1);
+    const midIdx = Math.floor((start + end) * 0.5);
+    const anchor = densePts[midIdx].clone();
+
+    const localPts = [];
+    for (let i = start; i <= end; i++) {
+      localPts.push(densePts[i].clone().sub(anchor));
     }
-  }
-  if (validPts.length < 2) return group;
 
-  if (!isDashed) {
-    const curve = new THREE.CatmullRomCurve3(validPts, false, 'catmullrom', 0.2);
-    const tubularSegments = Math.min(250, Math.max(30, validPts.length * 3));
-    const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
-    const tubeMat = new THREE.MeshStandardMaterial({
-      color: color,
-      emissive: emissive,
-      emissiveIntensity: emissiveIntensity,
-      roughness: 0.25,
-      metalness: 0.2,
-      transparent: opacity < 1.0,
-      opacity: opacity,
-    });
-    group.add(new THREE.Mesh(tubeGeo, tubeMat));
-  } else {
-    // Dashed volumetric tube: alternating tube segments
-    const curve = new THREE.CatmullRomCurve3(validPts, false, 'catmullrom', 0.2);
-    const numDashes = Math.min(80, Math.max(20, validPts.length * 2));
-    const tubeMat = new THREE.MeshStandardMaterial({
-      color: color,
-      emissive: emissive,
-      emissiveIntensity: emissiveIntensity,
-      roughness: 0.25,
-      metalness: 0.2,
-      transparent: opacity < 1.0,
-      opacity: opacity,
-    });
+    const chunkGroup = new THREE.Group();
+    chunkGroup.position.copy(anchor).sub(floatingOrigin);
 
-    for (let d = 0; d < numDashes; d += 2) {
-      const t0 = d / numDashes;
-      const t1 = Math.min(1.0, (d + 0.85) / numDashes);
-      const subPts = [];
-      const subSteps = 4;
-      for (let s = 0; s <= subSteps; s++) {
-        const t = t0 + (t1 - t0) * (s / subSteps);
-        subPts.push(curve.getPoint(t));
-      }
-      if (subPts.length >= 2) {
-        const subCurve = new THREE.CatmullRomCurve3(subPts);
-        const segGeo = new THREE.TubeGeometry(subCurve, 6, radius, radialSegments, false);
-        group.add(new THREE.Mesh(segGeo, tubeMat));
-      }
+    const midPts = decimatePoints(localPts, 4);
+    const midGeo = buildPolylineTubeGeometry(midPts, midRadius, radialSegments, isDashed, 0.08, 0.06);
+    const lodMid = new THREE.Mesh(midGeo, makeTrajectoryTubeMaterial(matOpts));
+    lodMid.visible = false;
+    chunkGroup.add(lodMid);
+
+    const farPts = decimatePoints(localPts, 12);
+    const farGeo = buildPolylineTubeGeometry(farPts, farRadius, radialSegments, isDashed, 0.60, 0.45);
+    const lodFar = new THREE.Mesh(farGeo, makeTrajectoryTubeMaterial(matOpts));
+    lodFar.visible = false;
+    chunkGroup.add(lodFar);
+
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(localPts);
+    let coreLine;
+    if (!isDashed) {
+      const lineMat = new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: 0.95 });
+      coreLine = new THREE.Line(lineGeo, lineMat);
+    } else {
+      const lineMat = new THREE.LineDashedMaterial({ color: color, dashSize: 0.0012, gapSize: 0.0008, transparent: true, opacity: 0.95 });
+      coreLine = new THREE.Line(lineGeo, lineMat);
+      coreLine.computeLineDistances();
     }
-  }
+    chunkGroup.add(coreLine);
 
-  return group;
+    chunkGroup.userData = {
+      anchor,
+      localPts,
+      nearRadius,
+      radialSegments,
+      isDashed,
+      matOpts,
+      lodNear: null,
+      lodMid,
+      lodFar,
+      coreLine,
+    };
+    targetGroup.add(chunkGroup);
+  }
+}
+
+function updateFloatingOriginPositions() {
+  if (earthGroup) {
+    earthGroup.position.set(-floatingOrigin.x, -floatingOrigin.y, -floatingOrigin.z);
+  }
+  [satControlledTubeGroup, satPassiveTubeGroup, astTubeGroup].forEach((grp) => {
+    if (!grp) return;
+    grp.children.forEach((chunkGrp) => {
+      if (chunkGrp.userData && chunkGrp.userData.anchor) {
+        const a = chunkGrp.userData.anchor;
+        chunkGrp.position.set(a.x - floatingOrigin.x, a.y - floatingOrigin.y, a.z - floatingOrigin.z);
+      }
+    });
+  });
+  [maneuverMarkerGroup, tcaMarkerGroup].forEach((grp) => {
+    if (!grp) return;
+    grp.children.forEach((child) => {
+      if (child.userData && child.userData.worldPos) {
+        const wp = child.userData.worldPos;
+        child.position.set(wp.x - floatingOrigin.x, wp.y - floatingOrigin.y, wp.z - floatingOrigin.z);
+      }
+    });
+  });
+}
+
+function updateTrajectoryLOD() {
+  if (!camera || !satGroup) return;
+  const camDist = camera.position.distanceTo(satGroup.position);
+  const tier = camDist < 0.015 ? 0 : (camDist < 0.30 ? 1 : 2);
+
+  [satControlledTubeGroup, satPassiveTubeGroup, astTubeGroup].forEach((grp) => {
+    if (!grp) return;
+    grp.children.forEach((chunkGrp) => {
+      const ud = chunkGrp.userData;
+      if (!ud) return;
+      if (ud.coreLine) {
+        ud.coreLine.visible = !(ud.isDashed && tier > 0);
+      }
+      if (tier === 0) {
+        const nearCamera = chunkGrp.position.lengthSq() < 25.0; // within 500 km of focus
+        if (nearCamera) {
+          ensureChunkLodNear(chunkGrp);
+          if (ud.lodNear) ud.lodNear.visible = true;
+          ud.lodMid.visible = false;
+        } else {
+          if (ud.lodNear) ud.lodNear.visible = false;
+          ud.lodMid.visible = true;
+        }
+        ud.lodFar.visible = false;
+      } else if (tier === 1) {
+        if (ud.lodNear) ud.lodNear.visible = false;
+        ud.lodMid.visible = true;
+        ud.lodFar.visible = false;
+      } else {
+        if (ud.lodNear) ud.lodNear.visible = false;
+        ud.lodMid.visible = false;
+        ud.lodFar.visible = true;
+      }
+    });
+  });
 }
 
 /**
@@ -637,15 +1050,13 @@ function createTrajectoryLines() {
   satGhostGroup.visible = false;
   scene.add(satGhostGroup);
 
-  // Active progressive wake lines (retained for high-speed dynamic tracking)
-  const satPastGeo = new THREE.BufferGeometry();
-  const satPastMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 });
-  satPastLine = new THREE.Line(satPastGeo, satPastMat);
+  // Legacy trail objects retained (hidden) for API compatibility
+  satPastLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
+  satPastLine.visible = false;
   scene.add(satPastLine);
 
-  const astPastGeo = new THREE.BufferGeometry();
-  const astPastMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, linewidth: 2 });
-  astPastLine = new THREE.Line(astPastGeo, astPastMat);
+  astPastLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf59e0b }));
+  astPastLine.visible = false;
   scene.add(astPastLine);
 }
 
@@ -743,17 +1154,13 @@ function loadTelemetryPayload(data) {
     if (satPastLine && satPastLine.geometry) satPastLine.geometry.setFromPoints([]);
     if (astPastLine && astPastLine.geometry) astPastLine.geometry.setFromPoints([]);
 
-    // Clear and dispose old volumetric tube meshes
+    // Clear and dispose old volumetric tube chunks recursively
     function clearGroup(grp) {
       if (!grp) return;
       while (grp.children.length > 0) {
         const obj = grp.children[0];
         grp.remove(obj);
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-          else obj.material.dispose();
-        }
+        disposeNode(obj);
       }
     }
     clearGroup(satControlledTubeGroup);
@@ -761,78 +1168,98 @@ function loadTelemetryPayload(data) {
     clearGroup(astTubeGroup);
     clearGroup(tcaMarkerGroup);
 
-    // Build Bold 3D Volumetric Trajectories for the entire encounter
-    const satControlledPts = [];
-    const satPassivePts = [];
-    const astTrajectoryPts = [];
-
-    for (let i = 0; i < telemetryFrames.length; i++) {
-      const f = telemetryFrames[i];
-      const sR = f.satellite.r_eci;
-      const nR = f.satellite.r_nominal_eci || sR;
-      const aR = f.asteroid.r_eci;
-
-      satControlledPts.push(new THREE.Vector3(sR[0] * SCALE_COSMIC, sR[1] * SCALE_COSMIC, sR[2] * SCALE_COSMIC));
-      satPassivePts.push(new THREE.Vector3(nR[0] * SCALE_COSMIC, nR[1] * SCALE_COSMIC, nR[2] * SCALE_COSMIC));
-      astTrajectoryPts.push(new THREE.Vector3(aR[0] * SCALE_COSMIC, aR[1] * SCALE_COSMIC, aR[2] * SCALE_COSMIC));
+    // Precompute smooth nominal velocities and set initial floating origin so
+    // initial chunks & TCA markers are centered around the focus spacecraft.
+    satNominalVelocities = computeNominalVelocities(telemetryFrames);
+    const fInit = telemetryFrames[0];
+    if (fInit && fInit.satellite && cameraMode !== 'orbit') {
+      const r0 = fInit.satellite.r_eci;
+      floatingOrigin.set(r0[0] * SCALE_COSMIC, r0[1] * SCALE_COSMIC, r0[2] * SCALE_COSMIC);
+    } else {
+      floatingOrigin.set(0, 0, 0);
     }
 
-    // 1. Controlled Trajectory: Neon Cyan Solid 3D Volumetric Tube (2.0m radius)
-    const ctrlTube = createVolumetricTrajectoryTube(satControlledPts, {
+    // Build Chunked Floating-Origin Hermite Trajectories (exact match to frame interpolation)
+    const satControlledDensePts = sampleHermiteTrajectoryPoints(
+      telemetryFrames,
+      0,
+      telemetryFrames.length - 1,
+      (idx) => ({ r: telemetryFrames[idx].satellite.r_eci, v: telemetryFrames[idx].satellite.v_eci })
+    );
+    const satPassiveDensePts = sampleHermiteTrajectoryPoints(
+      telemetryFrames,
+      0,
+      telemetryFrames.length - 1,
+      (idx) => ({
+        r: telemetryFrames[idx].satellite.r_nominal_eci || telemetryFrames[idx].satellite.r_eci,
+        v: satNominalVelocities[idx] || telemetryFrames[idx].satellite.v_eci,
+      })
+    );
+    const astDensePts = sampleHermiteTrajectoryPoints(
+      telemetryFrames,
+      0,
+      telemetryFrames.length - 1,
+      (idx) => ({ r: telemetryFrames[idx].asteroid.r_eci, v: telemetryFrames[idx].asteroid.v_eci })
+    );
+    builtTrajectoryFrameCount = telemetryFrames.length;
+
+    // 1. Controlled Trajectory: Neon Cyan Solid Zoom-Adaptive Volumetric Tube (0.4m close, 20m mid, 300m far)
+    buildChunkedTrajectory(satControlledDensePts, satControlledTubeGroup, {
       color: 0x00f0ff,
       emissive: 0x0284c7,
       emissiveIntensity: 0.9,
-      radius: 0.00002,
+      radius: 0.000004,
       opacity: 0.85,
       isDashed: false,
     });
-    satControlledTubeGroup.add(ctrlTube);
 
-    // 2. Passive (No Action) Trajectory: Luminous Crimson Red Dashed 3D Volumetric Tube
-    const passTube = createVolumetricTrajectoryTube(satPassivePts, {
+    // 2. Passive (No Action) Trajectory: Luminous Crimson Red Dashed Zoom-Adaptive Tube
+    buildChunkedTrajectory(satPassiveDensePts, satPassiveTubeGroup, {
       color: 0xef4444,
       emissive: 0xdc2626,
       emissiveIntensity: 1.0,
-      radius: 0.00002,
+      radius: 0.000004,
       opacity: 0.90,
       isDashed: true,
     });
-    satPassiveTubeGroup.add(passTube);
 
-    // 3. Debris Trajectory: Luminous Amber Gold Solid 3D Volumetric Tube
-    const astTube = createVolumetricTrajectoryTube(astTrajectoryPts, {
+    // 3. Debris Trajectory: Luminous Amber Gold Solid Zoom-Adaptive Tube
+    buildChunkedTrajectory(astDensePts, astTubeGroup, {
       color: 0xf59e0b,
       emissive: 0xd97706,
       emissiveIntensity: 0.85,
-      radius: 0.00002,
+      radius: 0.000004,
       opacity: 0.85,
       isDashed: false,
     });
-    astTubeGroup.add(astTube);
 
     // 4. TCA Impact & Clearance Hazard Markers at respective closest approaches
     const passTcaIdx = (closestPassFrameIdx >= 0) ? closestPassFrameIdx : 0;
     const ctrlTcaIdx = (closestCtrlFrameIdx >= 0) ? closestCtrlFrameIdx : 0;
 
-    if (satPassivePts[passTcaIdx]) {
+    if (telemetryFrames[passTcaIdx] && telemetryFrames[passTcaIdx].satellite) {
       // Red Collision Hazard Ring at Passive TCA (where passive crashes into asteroid)
-      const passTcaPos = satPassivePts[passTcaIdx];
+      const nTca = telemetryFrames[passTcaIdx].satellite.r_nominal_eci || telemetryFrames[passTcaIdx].satellite.r_eci;
+      const passTcaPos = new THREE.Vector3(nTca[0] * SCALE_COSMIC, nTca[1] * SCALE_COSMIC, nTca[2] * SCALE_COSMIC);
       const ringGeo = new THREE.RingGeometry(0.00010, 0.00014, 32);
       const ringMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const passRing = new THREE.Mesh(ringGeo, ringMat);
-      passRing.position.copy(passTcaPos);
-      passRing.lookAt(passTcaPos.clone().add(new THREE.Vector3(0, 1, 0)));
+      passRing.userData.worldPos = passTcaPos.clone();
+      passRing.position.copy(passTcaPos).sub(floatingOrigin);
+      passRing.lookAt(passRing.position.clone().add(new THREE.Vector3(0, 1, 0)));
       tcaMarkerGroup.add(passRing);
     }
 
-    if (satControlledPts[ctrlTcaIdx]) {
+    if (telemetryFrames[ctrlTcaIdx] && telemetryFrames[ctrlTcaIdx].satellite) {
       // Green Clearance Ring at Controlled TCA (safe deflection zone for the NEW satellite)
-      const ctrlTcaPos = satControlledPts[ctrlTcaIdx];
+      const sTca = telemetryFrames[ctrlTcaIdx].satellite.r_eci;
+      const ctrlTcaPos = new THREE.Vector3(sTca[0] * SCALE_COSMIC, sTca[1] * SCALE_COSMIC, sTca[2] * SCALE_COSMIC);
       const clearGeo = new THREE.RingGeometry(0.00010, 0.00014, 32);
       const clearMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const clearRing = new THREE.Mesh(clearGeo, clearMat);
-      clearRing.position.copy(ctrlTcaPos);
-      clearRing.lookAt(ctrlTcaPos.clone().add(new THREE.Vector3(0, 1, 0)));
+      clearRing.userData.worldPos = ctrlTcaPos.clone();
+      clearRing.position.copy(ctrlTcaPos).sub(floatingOrigin);
+      clearRing.lookAt(clearRing.position.clone().add(new THREE.Vector3(0, 1, 0)));
       tcaMarkerGroup.add(clearRing);
     }
 
@@ -965,12 +1392,14 @@ function updateManeuverMarkers(events) {
     const x = loc[0] * SCALE_COSMIC;
     const y = loc[1] * SCALE_COSMIC;
     const z = loc[2] * SCALE_COSMIC;
+    const wp = new THREE.Vector3(x, y, z);
 
     // Sleek glowing burn node on trajectory (subtle 3.5m bead on the trajectory line)
     const geo = new THREE.SphereGeometry(0.000035, 8, 8);
     const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const marker = new THREE.Mesh(geo, mat);
-    marker.position.set(x, y, z);
+    marker.userData.worldPos = wp.clone();
+    marker.position.copy(wp).sub(floatingOrigin);
     maneuverMarkerGroup.add(marker);
 
     // Sleek line-style acceleration vector tick
@@ -983,7 +1412,8 @@ function updateManeuverMarkers(events) {
         coneRadius: 0.00005,
         coneHeight: 0.00012,
       });
-      markerArrow.position.set(x, y, z);
+      markerArrow.userData.worldPos = wp.clone();
+      markerArrow.position.copy(wp).sub(floatingOrigin);
       // Compact length proportional to Delta-V
       const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + evt.dv_mps * 0.0005));
       markerArrow.setVector(dir, arrowLen);
@@ -1160,7 +1590,8 @@ function generateNextOrbitalFrame() {
   const satNext = rk4StepOrbit(lastF.satellite.r_eci, lastF.satellite.v_eci, dt);
 
   // Propagate unmaneuvered nominal orbit in parallel
-  const nomVel = lastF.satellite.v_nominal_eci || lastF.satellite.v_eci;
+  const lastIdx = telemetryFrames.length - 1;
+  const nomVel = lastF.satellite.v_nominal_eci || satNominalVelocities[lastIdx] || lastF.satellite.v_eci;
   const nomNext = (lastF.satellite.r_nominal_eci)
     ? rk4StepOrbit(lastF.satellite.r_nominal_eci, nomVel, dt)
     : satNext;
@@ -1237,6 +1668,63 @@ function generateNextOrbitalFrame() {
   };
 
   telemetryFrames.push(newFrame);
+  satNominalVelocities.push(nomNext.v);
+}
+
+function appendTrajectoryChunksIfNeeded() {
+  if (telemetryFrames.length - builtTrajectoryFrameCount < 10 || builtTrajectoryFrameCount < 2) return;
+  const startIdx = builtTrajectoryFrameCount - 1;
+  const endIdx = telemetryFrames.length - 1;
+
+  const ctrlPts = sampleHermiteTrajectoryPoints(
+    telemetryFrames,
+    startIdx,
+    endIdx,
+    (idx) => ({ r: telemetryFrames[idx].satellite.r_eci, v: telemetryFrames[idx].satellite.v_eci })
+  );
+  buildChunkedTrajectory(ctrlPts, satControlledTubeGroup, {
+    color: 0x00f0ff,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.9,
+    radius: 0.000004,
+    opacity: 0.85,
+    isDashed: false,
+  });
+
+  const passPts = sampleHermiteTrajectoryPoints(
+    telemetryFrames,
+    startIdx,
+    endIdx,
+    (idx) => ({
+      r: telemetryFrames[idx].satellite.r_nominal_eci || telemetryFrames[idx].satellite.r_eci,
+      v: satNominalVelocities[idx] || telemetryFrames[idx].satellite.v_eci,
+    })
+  );
+  buildChunkedTrajectory(passPts, satPassiveTubeGroup, {
+    color: 0xef4444,
+    emissive: 0xdc2626,
+    emissiveIntensity: 1.0,
+    radius: 0.000004,
+    opacity: 0.90,
+    isDashed: true,
+  });
+
+  const astPts = sampleHermiteTrajectoryPoints(
+    telemetryFrames,
+    startIdx,
+    endIdx,
+    (idx) => ({ r: telemetryFrames[idx].asteroid.r_eci, v: telemetryFrames[idx].asteroid.v_eci })
+  );
+  buildChunkedTrajectory(astPts, astTubeGroup, {
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.85,
+    radius: 0.000004,
+    opacity: 0.85,
+    isDashed: false,
+  });
+
+  builtTrajectoryFrameCount = telemetryFrames.length;
 }
 
 let lastRenderTime = performance.now();
@@ -1260,6 +1748,7 @@ function animate(timestamp) {
 
       // Keep rendering at 60 FPS without advancing the frame index, allowing user to rotate/inspect
       updateSimulationFrame(0.0);
+      updateTrajectoryLOD();
       controls.update();
       renderer.render(scene, camera);
 
@@ -1298,6 +1787,7 @@ function animate(timestamp) {
       while (currentFrameIdx >= telemetryFrames.length - 10) {
         generateNextOrbitalFrame();
       }
+      appendTrajectoryChunksIfNeeded();
     }
 
     // Re-arm closest approach dwell if user manually jumped / scrubbed backwards
@@ -1316,6 +1806,7 @@ function animate(timestamp) {
     updateSimulationFrame(alpha);
   }
 
+  updateTrajectoryLOD();
   controls.update();
   renderer.render(scene, camera);
 }
@@ -1324,56 +1815,70 @@ function updateSimulationFrame(alpha = 0.0) {
   if (telemetryFrames.length === 0) return;
   const f0 = telemetryFrames[currentFrameIdx];
   if (!f0) return;
-  const nextIdx = (currentFrameIdx < telemetryFrames.length - 1) ? currentFrameIdx + 1 : 0;
+  const nextIdx = Math.min(currentFrameIdx + 1, telemetryFrames.length - 1);
   const f1 = telemetryFrames[nextIdx];
 
-  // 1. Satellite Position & Orientation (Smooth 60 FPS interpolation)
-  const satPos0 = f0.satellite.r_eci;
-  const satPos1 = f1.satellite.r_eci;
-  const satR = [
-    satPos0[0] + (satPos1[0] - satPos0[0]) * alpha,
-    satPos0[1] + (satPos1[1] - satPos0[1]) * alpha,
-    satPos0[2] + (satPos1[2] - satPos0[2]) * alpha,
-  ];
+  const t0 = (f0.time_s !== undefined) ? f0.time_s : (f0.sim_time_s || 0.0);
+  const t1 = (f1.time_s !== undefined) ? f1.time_s : (f1.sim_time_s || 0.0);
+  const dtInterp = (nextIdx > currentFrameIdx && t1 > t0) ? (t1 - t0) : 0.0;
+
+  // 1. Satellite Position & Orientation (Exact Cubic Hermite matching trajectory meshes)
+  const satSt = evalHermiteState(f0.satellite.r_eci, f0.satellite.v_eci, f1.satellite.r_eci, f1.satellite.v_eci, dtInterp, alpha);
+  const satR = satSt.r;
+  const satVelX = satSt.v[0], satVelY = satSt.v[1], satVelZ = satSt.v[2];
   const satX = satR[0] * SCALE_COSMIC;
   const satY = satR[1] * SCALE_COSMIC;
   const satZ = satR[2] * SCALE_COSMIC;
-  satGroup.position.set(satX, satY, satZ);
-
-  // Orient satellite along velocity
-  const satVel0 = f0.satellite.v_eci;
-  const satVel1 = f1.satellite.v_eci;
-  const satVelX = satVel0[0] + (satVel1[0] - satVel0[0]) * alpha;
-  const satVelY = satVel0[1] + (satVel1[1] - satVel0[1]) * alpha;
-  const satVelZ = satVel0[2] + (satVel1[2] - satVel0[2]) * alpha;
-  const vNorm = Math.sqrt(satVelX * satVelX + satVelY * satVelY + satVelZ * satVelZ);
-  if (vNorm > 0) {
-    satGroup.lookAt(satX + satVelX, satY + satVelY, satZ + satVelZ);
-  }
 
   // 1b. Passive (Unmaneuvered) Satellite Ghost Position & Orientation
   const nomPos0 = f0.satellite.r_nominal_eci || f0.satellite.r_eci;
   const nomPos1 = f1.satellite.r_nominal_eci || f1.satellite.r_eci;
-  const nomR = [
-    nomPos0[0] + (nomPos1[0] - nomPos0[0]) * alpha,
-    nomPos0[1] + (nomPos1[1] - nomPos0[1]) * alpha,
-    nomPos0[2] + (nomPos1[2] - nomPos0[2]) * alpha,
-  ];
+  const nomVel0 = f0.satellite.v_nominal_eci || satNominalVelocities[currentFrameIdx] || f0.satellite.v_eci;
+  const nomVel1 = f1.satellite.v_nominal_eci || satNominalVelocities[nextIdx] || f1.satellite.v_eci;
+  const nomSt = evalHermiteState(nomPos0, nomVel0, nomPos1, nomVel1, dtInterp, alpha);
+  const nomR = nomSt.r;
+  const nomVelX = nomSt.v[0], nomVelY = nomSt.v[1], nomVelZ = nomSt.v[2];
 
-  // 2. Asteroid Position & Distance Scaling (Smooth 60 FPS interpolation)
-  const astPos0 = f0.asteroid.r_eci;
-  const astPos1 = f1.asteroid.r_eci;
-  const astR = [
-    astPos0[0] + (astPos1[0] - astPos0[0]) * alpha,
-    astPos0[1] + (astPos1[1] - astPos0[1]) * alpha,
-    astPos0[2] + (astPos1[2] - astPos0[2]) * alpha,
-  ];
+  // 2. Asteroid Position (Exact Cubic Hermite matching debris trajectory meshes)
+  const astSt = evalHermiteState(f0.asteroid.r_eci, f0.asteroid.v_eci, f1.asteroid.r_eci, f1.asteroid.v_eci, dtInterp, alpha);
+  const astR = astSt.r;
 
   const passVis = getPassiveVisualPositionFromCoords(satR, nomR, astR, f0);
+  const astVis = getAsteroidVisualPositionFromCoords(satR, astR, f0);
+  const astX = astVis.x;
+  const astY = astVis.y;
+  const astZ = astVis.z;
+
+  // 2b. Update Floating Origin to keep close-up scene objects within sub-millimeter GPU Float32 range
+  if (cameraMode === 'chase' || cameraMode === 'bplane') {
+    floatingOrigin.set(satX, satY, satZ);
+  } else if (cameraMode === 'encounter') {
+    floatingOrigin.set((satX + astX) * 0.5, (satY + astY) * 0.5, (satZ + astZ) * 0.5);
+  } else {
+    floatingOrigin.set(0, 0, 0);
+  }
+  updateFloatingOriginPositions();
+
+  // Apply origin-relative positions
+  satGroup.position.set(satX - floatingOrigin.x, satY - floatingOrigin.y, satZ - floatingOrigin.z);
+  const vNorm = Math.sqrt(satVelX * satVelX + satVelY * satVelY + satVelZ * satVelZ);
+  if (vNorm > 0) {
+    satGroup.lookAt(
+      satGroup.position.x + satVelX,
+      satGroup.position.y + satVelY,
+      satGroup.position.z + satVelZ
+    );
+  }
+
   if (satGhostGroup) {
-    satGhostGroup.position.set(passVis.x, passVis.y, passVis.z);
-    if (vNorm > 0) {
-      satGhostGroup.lookAt(passVis.x + satVelX, passVis.y + satVelY, passVis.z + satVelZ);
+    satGhostGroup.position.set(passVis.x - floatingOrigin.x, passVis.y - floatingOrigin.y, passVis.z - floatingOrigin.z);
+    const nvNorm = Math.sqrt(nomVelX * nomVelX + nomVelY * nomVelY + nomVelZ * nomVelZ);
+    if (nvNorm > 0) {
+      satGhostGroup.lookAt(
+        satGhostGroup.position.x + nomVelX,
+        satGhostGroup.position.y + nomVelY,
+        satGhostGroup.position.z + nomVelZ
+      );
     }
     satGhostGroup.visible = true;
   }
@@ -1383,17 +1888,13 @@ function updateSimulationFrame(alpha = 0.0) {
   const dz = astR[2] - satR[2];
   const physicalDistM = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
-  const astVis = getAsteroidVisualPositionFromCoords(satR, astR, f0);
-  const astX = astVis.x;
-  const astY = astVis.y;
-  const astZ = astVis.z;
-  asteroidMesh.position.set(astX, astY, astZ);
+  asteroidMesh.position.set(astX - floatingOrigin.x, astY - floatingOrigin.y, astZ - floatingOrigin.z);
   asteroidMesh.rotation.y += 0.008;
 
   // 3. 3-Sigma Covariance Ellipsoid (true physical EKF 3-sigma scale in meters)
   const ellData = f0.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
-    covEllipsoidMesh.position.set(astX, astY, astZ);
+    covEllipsoidMesh.position.copy(asteroidMesh.position);
     const sx = Math.max(0.00008, ellData.semi_axes[0] * SCALE_COSMIC);
     const sy = Math.max(0.00008, ellData.semi_axes[1] * SCALE_COSMIC);
     const sz = Math.max(0.00008, ellData.semi_axes[2] * SCALE_COSMIC);
@@ -1446,7 +1947,7 @@ function updateSimulationFrame(alpha = 0.0) {
     }
 
     if (accelArrowGroup) {
-      accelArrowGroup.position.set(satX, satY, satZ);
+      accelArrowGroup.position.copy(satGroup.position);
       const burnVal = f0.action.dv_magnitude_mps || 0.0;
       const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + burnVal * 0.0005));
       accelArrowGroup.setVector(tDir, arrowLen);
@@ -1455,9 +1956,8 @@ function updateSimulationFrame(alpha = 0.0) {
 
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
-      const plumePos = new THREE.Vector3(satX - tDir.x * 0.00004, satY - tDir.y * 0.00004, satZ - tDir.z * 0.00004);
-      plumeMesh.position.copy(plumePos);
-      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 0.00015, satY - tDir.y * 0.00015, satZ - tDir.z * 0.00015);
+      plumeMesh.position.copy(satGroup.position).addScaledVector(tDir, -0.00004);
+      const exhaustTarget = satGroup.position.clone().addScaledVector(tDir, -0.00015);
       plumeMesh.lookAt(exhaustTarget);
       plumeMesh.rotateX(Math.PI / 2);
     }
@@ -1467,7 +1967,7 @@ function updateSimulationFrame(alpha = 0.0) {
 
     if (lastBurnInfo && arrowMode === 'persistent') {
       if (accelArrowGroup) {
-        accelArrowGroup.position.set(satX, satY, satZ);
+        accelArrowGroup.position.copy(satGroup.position);
         const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + lastBurnInfo.dv * 0.0005));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
@@ -1475,7 +1975,7 @@ function updateSimulationFrame(alpha = 0.0) {
     } else if (lastBurnInfo && (currentFrameIdx - lastBurnInfo.frameIdx) <= 25 && (currentFrameIdx >= lastBurnInfo.frameIdx)) {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
-        accelArrowGroup.position.set(satX, satY, satZ);
+        accelArrowGroup.position.copy(satGroup.position);
         const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + lastBurnInfo.dv * 0.0005));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
@@ -1487,31 +1987,35 @@ function updateSimulationFrame(alpha = 0.0) {
 
   // 4b. Dynamic 3D Physical Separation Dimension Ruler between Controlled & Ghost Satellites
   if (dimensionRulerGroup) {
-    const pSat = satGroup.position;
-    const pGhost = (satGhostGroup && satGhostGroup.visible) ? satGhostGroup.position : null;
-    if (pGhost) {
-      const sepUnits = pSat.distanceTo(pGhost);
-      const sepM = sepUnits / SCALE_COSMIC;
+    if (!showSeparationBox) {
+      dimensionRulerGroup.visible = false;
+    } else {
+      const pSat = satGroup.position;
+      const pGhost = (satGhostGroup && satGhostGroup.visible) ? satGhostGroup.position : null;
+      if (pGhost) {
+        const sepUnits = pSat.distanceTo(pGhost);
+        const sepM = sepUnits / SCALE_COSMIC;
 
-      if (sepM > 20.0) {
-        dimensionRulerGroup.visible = true;
-        dimensionRulerLine.geometry.setFromPoints([pSat, pGhost]);
-        dimensionRulerLine.geometry.computeBoundingSphere();
-        dimensionRulerLine.computeLineDistances();
+        if (sepM > 20.0) {
+          dimensionRulerGroup.visible = true;
+          dimensionRulerLine.geometry.setFromPoints([pSat, pGhost]);
+          dimensionRulerLine.geometry.computeBoundingSphere();
+          dimensionRulerLine.computeLineDistances();
 
-        const mid = pSat.clone().add(pGhost).multiplyScalar(0.5);
-        const camDist = camera.position.distanceTo(mid);
-        const spriteW = Math.max(0.0003, camDist * 0.22);
-        dimensionRulerSprite.scale.set(spriteW, spriteW * (72.0 / 380.0), 1.0);
-        dimensionRulerSprite.position.set(mid.x, mid.y + camDist * 0.04, mid.z);
+          const mid = pSat.clone().add(pGhost).multiplyScalar(0.5);
+          const camDist = camera.position.distanceTo(mid);
+          const spriteW = Math.max(0.0003, camDist * 0.22);
+          dimensionRulerSprite.scale.set(spriteW, spriteW * (72.0 / 380.0), 1.0);
+          dimensionRulerSprite.position.set(mid.x, mid.y + camDist * 0.04, mid.z);
 
-        const labelText = sepM >= 1000.0 ? `⟷ ${(sepM / 1000.0).toFixed(2)} km (${sepM.toFixed(0)} m) ⟷` : `⟷ ${sepM.toFixed(0)} m ⟷`;
-        updateDimensionSprite(dimensionRulerSprite, labelText);
+          const labelText = sepM >= 1000.0 ? `⟷ ${(sepM / 1000.0).toFixed(2)} km (${sepM.toFixed(0)} m) ⟷` : `⟷ ${sepM.toFixed(0)} m ⟷`;
+          updateDimensionSprite(dimensionRulerSprite, labelText);
+        } else {
+          dimensionRulerGroup.visible = false;
+        }
       } else {
         dimensionRulerGroup.visible = false;
       }
-    } else {
-      dimensionRulerGroup.visible = false;
     }
   }
 
@@ -1544,36 +2048,16 @@ function getAsteroidVisualPosition(frame) {
 }
 
 function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ) {
-  const satPts = [];
-  const astPts = [];
-  // Retain up to the last 1500 points so GPU memory stays bounded and smooth indefinitely
-  const startIdx = Math.max(0, idx - 1500);
-
-  for (let i = startIdx; i <= idx; i++) {
-    const f = telemetryFrames[i];
-    satPts.push(new THREE.Vector3(f.satellite.r_eci[0] * SCALE_COSMIC, f.satellite.r_eci[1] * SCALE_COSMIC, f.satellite.r_eci[2] * SCALE_COSMIC));
-    astPts.push(new THREE.Vector3(f.asteroid.r_eci[0] * SCALE_COSMIC, f.asteroid.r_eci[1] * SCALE_COSMIC, f.asteroid.r_eci[2] * SCALE_COSMIC));
-  }
-
-  if (curSatX !== undefined && curAstX !== undefined) {
-    satPts.push(new THREE.Vector3(curSatX, curSatY, curSatZ));
-    astPts.push(new THREE.Vector3(curAstX, curAstY, curAstZ));
-  }
-
-  satPastLine.geometry.setFromPoints(satPts);
-  astPastLine.geometry.setFromPoints(astPts);
+  // Chunked Hermite volumetric tubes + 1px core lines already render exact trajectories without chord jitter.
 }
 
 function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
   if (cameraMode === 'chase') {
-    controls.target.set(satX, satY, satZ);
-    camera.position.set(satX + 0.0006, satY + 0.0004, satZ + 0.0010);
+    controls.target.set(0, 0, 0);
+    camera.position.set(0.0006, 0.0004, 0.0010);
   } else if (cameraMode === 'encounter') {
-    const midX = (satX + astX) / 2.0;
-    const midY = (satY + astY) / 2.0;
-    const midZ = (satZ + astZ) / 2.0;
-    controls.target.set(midX, midY, midZ);
-    camera.position.set(midX + 0.0025, midY + 0.0018, midZ + 0.0038);
+    controls.target.set(0, 0, 0);
+    camera.position.set(0.0025, 0.0018, 0.0038);
   } else if (cameraMode === 'orbit') {
     controls.target.set(0, 0, 0);
     camera.position.set(0, 120, 220);
@@ -1581,11 +2065,14 @@ function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
     const dx = satX - astX;
     const dy = satY - astY;
     const dz = satZ - astZ;
-    const dist = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1.0;
-    controls.target.set(satX, satY, satZ);
-    camera.position.set(satX - (dx/dist)*0.003, satY - (dy/dist)*0.003 + 0.0008, satZ - (dz/dist)*0.003);
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1.0;
+    controls.target.set(0, 0, 0);
+    camera.position.set(-(dx / dist) * 0.003, -(dy / dist) * 0.003 + 0.0008, -(dz / dist) * 0.003);
   }
+  const wasDamping = controls.enableDamping;
+  controls.enableDamping = false;
   controls.update();
+  controls.enableDamping = wasDamping;
   prevCameraTarget = controls.target.clone();
   shouldResetCamera = false;
 }
@@ -1596,30 +2083,10 @@ function updateCamera(satX, satY, satZ, astX, astY, astZ) {
     return;
   }
 
-  if (cameraMode === 'chase' || cameraMode === 'bplane') {
-    // Smoothly shift camera position and target by the satellite's translation delta
-    // This strictly preserves the user's manual orbital rotation, pitch, and zoom distance!
-    const newTarget = new THREE.Vector3(satX, satY, satZ);
-    const delta = newTarget.clone().sub(prevCameraTarget);
-    camera.position.add(delta);
-    controls.target.copy(newTarget);
-    prevCameraTarget.copy(newTarget);
-  } else if (cameraMode === 'encounter') {
-    // Follow midpoint between satellite and asteroid smoothly without resetting user angle
-    const midX = (satX + astX) / 2.0;
-    const midY = (satY + astY) / 2.0;
-    const midZ = (satZ + astZ) / 2.0;
-    const newTarget = new THREE.Vector3(midX, midY, midZ);
-    const delta = newTarget.clone().sub(prevCameraTarget);
-    camera.position.add(delta);
-    controls.target.copy(newTarget);
-    prevCameraTarget.copy(newTarget);
-  } else if (cameraMode === 'orbit') {
-    // In free orbit mode, the target remains anchored at Earth center (0, 0, 0).
-    // The user has 100% stable, persistent control to rotate around Earth without resetting!
-    controls.target.set(0, 0, 0);
-    prevCameraTarget.set(0, 0, 0);
-  }
+  // With floatingOrigin anchored to the active tracking target (satellite, midpoint, or Earth),
+  // OrbitControls operates cleanly around (0, 0, 0) while preserving manual azimuth/elevation/zoom.
+  controls.target.set(0, 0, 0);
+  prevCameraTarget.set(0, 0, 0);
 }
 
 /**
@@ -2306,6 +2773,7 @@ function setupUIControls() {
   document.getElementById('select-camera').addEventListener('change', (e) => {
     cameraMode = e.target.value;
     shouldResetCamera = true;
+    updateSimulationFrame(0.0);
   });
 
   const arrowModeSelect = document.getElementById('select-arrow-mode');
@@ -2333,6 +2801,17 @@ function setupUIControls() {
     // Benchmarking against identical encounter: DO NOT re-randomize seed!
     fetchScenario(pol, currentEncounterSeed);
   });
+
+  const sepToggle = document.getElementById('toggle-sep-box');
+  if (sepToggle) {
+    sepToggle.addEventListener('change', (e) => {
+      showSeparationBox = e.target.checked;
+      if (!showSeparationBox && dimensionRulerGroup) {
+        dimensionRulerGroup.visible = false;
+      }
+      updateSimulationFrame(0.0);
+    });
+  }
 
   document.getElementById('btn-new-scenario').addEventListener('click', () => {
     // Explicit user click: generate brand new randomized encounter seed

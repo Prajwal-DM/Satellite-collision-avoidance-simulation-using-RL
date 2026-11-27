@@ -1,0 +1,44 @@
+{
+  "original": {
+    "model": "agents/models/ppo_asteroid_dodger_prev.zip",
+    "episodes": 50,
+    "collisions": 0,
+    "collision_rate_pct": 0.0,
+    "mean_delta_v_mps": 43.20637963663918,
+    "median_delta_v_mps": 34.484451003994046,
+    "mean_miss_distance_m": 7981.69832759696,
+    "median_miss_distance_m": 6107.325224492368,
+    "mean_orbit_dev_m": 0.0,
+    "median_orbit_dev_m": 0.0,
+    "mean_burn_fraction_pct": 92.07029430454122,
+    "mean_pc": 0.0006459110122481318
+  },
+  "dual_regime": {
+    "model": "agents/models/ppo_asteroid_dodger_prev2.zip",
+    "episodes": 50,
+    "collisions": 0,
+    "collision_rate_pct": 0.0,
+    "mean_delta_v_mps": 12.536475306575667,
+    "median_delta_v_mps": 8.37017538482353,
+    "mean_miss_distance_m": 1338.817907174692,
+    "median_miss_distance_m": 634.887039320716,
+    "mean_orbit_dev_m": 0.0,
+    "median_orbit_dev_m": 0.0,
+    "mean_burn_fraction_pct": 81.39651082631795,
+    "mean_pc": 0.00010620272409145716
+  },
+  "pareto_new": {
+    "model": "agents/models/ppo_asteroid_dodger.zip",
+    "episodes": 50,
+    "collisions": 0,
+    "collision_rate_pct": 0.0,
+    "mean_delta_v_mps": 34.77283901313307,
+    "median_delta_v_mps": 28.93966240052739,
+    "mean_miss_distance_m": 4851.753129217294,
+    "median_miss_distance_m": 929.8152077015914,
+    "mean_orbit_dev_m": 0.0,
+    "median_orbit_dev_m": 0.0,
+    "mean_burn_fraction_pct": 89.21096951463917,
+    "mean_pc": 0.0003940948806836174
+  }
+}
