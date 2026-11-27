@@ -1386,13 +1386,13 @@ function updateSimulationFrame(alpha = 0.0) {
   asteroidMesh.position.set(astX, astY, astZ);
   asteroidMesh.rotation.y += 0.008;
 
-  // 3. 3-Sigma Covariance Ellipsoid (scales smoothly around debris sphere)
+  // 3. 3-Sigma Covariance Ellipsoid (true physical EKF 3-sigma scale in meters)
   const ellData = f0.estimation.ellipsoid_3sigma;
   if (ellData && ellData.semi_axes) {
     covEllipsoidMesh.position.set(astX, astY, astZ);
-    const sx = Math.max(0.002, ellData.semi_axes[0] * SCALE_COSMIC);
-    const sy = Math.max(0.002, ellData.semi_axes[1] * SCALE_COSMIC);
-    const sz = Math.max(0.002, ellData.semi_axes[2] * SCALE_COSMIC);
+    const sx = Math.max(0.00008, ellData.semi_axes[0] * SCALE_COSMIC);
+    const sy = Math.max(0.00008, ellData.semi_axes[1] * SCALE_COSMIC);
+    const sz = Math.max(0.00008, ellData.semi_axes[2] * SCALE_COSMIC);
     covEllipsoidMesh.scale.set(sx, sy, sz);
   }
 
