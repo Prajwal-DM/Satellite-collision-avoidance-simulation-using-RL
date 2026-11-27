@@ -144,6 +144,152 @@ def compute_passive_trajectory(scenario_params, total_steps: int, step_dt: float
     return sat_passive_orbit, min_dist
 
 
+def insert_exact_controlled_tca_frame(logger: TelemetryLogger, propagator: SystemPropagator) -> Optional[float]:
+    """
+    Finds the exact continuous-time closest approach between the controlled (new) satellite
+    and the debris across all recorded frame intervals, and inserts a telemetry frame at that
+    exact instant so the visualizer's closest-approach marker and dwell align with the new satellite.
+    """
+    import copy
+    from physics.frames import eci_to_lvlh
+
+    frames = logger.frames
+    if len(frames) < 2:
+        return None
+
+    best_i = -1
+    best_dist = float("inf")
+
+    for i in range(len(frames) - 1):
+        f0 = frames[i]
+        f1 = frames[i + 1]
+        dt = float(f1["time_s"] - f0["time_s"])
+        if dt <= 1e-4:
+            continue
+
+        r0 = np.array(f0["asteroid"]["r_eci"]) - np.array(f0["satellite"]["r_eci"])
+        r1 = np.array(f1["asteroid"]["r_eci"]) - np.array(f1["satellite"]["r_eci"])
+        v_approx = (r1 - r0) / dt
+        v_sq = float(np.dot(v_approx, v_approx))
+        if v_sq > 1e-12:
+            tau_est = float(np.clip(-np.dot(r0, v_approx) / v_sq, 0.0, dt))
+            d_est = float(np.linalg.norm(r0 + tau_est * v_approx))
+        else:
+            d_est = float(np.linalg.norm(r0))
+
+        if d_est < best_dist:
+            best_dist = d_est
+            best_i = i
+
+    if best_i < 0:
+        return None
+
+    f0 = frames[best_i]
+    f1 = frames[best_i + 1]
+    dt_total = float(f1["time_s"] - f0["time_s"])
+    if dt_total <= 0.05:
+        return best_dist
+
+    y0 = np.concatenate([
+        np.array(f0["satellite"]["r_eci"], dtype=np.float64),
+        np.array(f0["satellite"]["v_eci"], dtype=np.float64),
+        [float(f0["satellite"]["mass_kg"])],
+        np.array(f0["asteroid"]["r_eci"], dtype=np.float64),
+        np.array(f0["asteroid"]["v_eci"], dtype=np.float64),
+    ])
+    t0 = float(f0["time_s"])
+
+    def eval_dist(tau: float):
+        if tau <= 1e-6:
+            y_t = y0
+        else:
+            _, y_t, _ = propagator.step(
+                t_current=t0,
+                dt=tau,
+                y_current=y0,
+                commanded_thrust_lvlh=np.zeros(3),
+                rng=None,
+                apply_noise=False,
+            )
+        return float(np.linalg.norm(y_t[7:10] - y_t[0:3])), y_t
+
+    gr = (np.sqrt(5.0) - 1.0) / 2.0
+    a, b = 0.0, dt_total
+    c = b - gr * (b - a)
+    d_pt = a + gr * (b - a)
+    fc, _ = eval_dist(c)
+    fd, _ = eval_dist(d_pt)
+    for _ in range(20):
+        if fc < fd:
+            b = d_pt
+            d_pt = c
+            fd = fc
+            c = b - gr * (b - a)
+            fc, _ = eval_dist(c)
+        else:
+            a = c
+            c = d_pt
+            fc = fd
+            d_pt = a + gr * (b - a)
+            fd, _ = eval_dist(d_pt)
+
+    tau_star = 0.5 * (a + b)
+    exact_dist, y_star = eval_dist(tau_star)
+
+    if 0.02 < tau_star < dt_total - 0.02:
+        frac = tau_star / dt_total
+        r_sat_star = y_star[0:3]
+        v_sat_star = y_star[3:6]
+        r_ast_star = y_star[7:10]
+        v_ast_star = y_star[10:13]
+        r_nom_0 = np.array(f0["satellite"]["r_nominal_eci"], dtype=np.float64)
+        r_nom_1 = np.array(f1["satellite"]["r_nominal_eci"], dtype=np.float64)
+        r_nom_star = r_nom_0 + frac * (r_nom_1 - r_nom_0)
+
+        r_rel_eci = r_ast_star - r_sat_star
+        v_rel_eci = v_ast_star - v_sat_star
+        range_m = float(np.linalg.norm(r_rel_eci))
+        range_rate_mps = float(np.dot(r_rel_eci, v_rel_eci) / (range_m if range_m > 1e-3 else 1.0))
+
+        r_rel_lvlh, _ = eci_to_lvlh(r_sat_star, v_sat_star, r_ast_star, v_ast_star)
+        az_rad = float(np.arctan2(r_rel_lvlh[1], r_rel_lvlh[0]))
+        el_rad = float(np.arcsin(np.clip(r_rel_lvlh[2] / (range_m if range_m > 1e-3 else 1.0), -1.0, 1.0)))
+
+        exact_frame = copy.deepcopy(f0)
+        exact_frame["time_s"] = t0 + tau_star
+        exact_frame["dt_s"] = dt_total - tau_star
+        f0["dt_s"] = tau_star
+
+        exact_frame["satellite"]["r_eci"] = [float(x) for x in r_sat_star]
+        exact_frame["satellite"]["v_eci"] = [float(x) for x in v_sat_star]
+        exact_frame["satellite"]["r_nominal_eci"] = [float(x) for x in r_nom_star]
+        exact_frame["satellite"]["orbit_deviation_m"] = float(np.linalg.norm(r_sat_star - r_nom_star))
+
+        exact_frame["asteroid"]["r_eci"] = [float(x) for x in r_ast_star]
+        exact_frame["asteroid"]["v_eci"] = [float(x) for x in v_ast_star]
+
+        exact_frame["encounter"]["range_m"] = range_m
+        exact_frame["encounter"]["range_rate_mps"] = range_rate_mps
+        exact_frame["encounter"]["relative_speed_mps"] = float(np.linalg.norm(v_rel_eci))
+        exact_frame["encounter"]["azimuth_rad"] = az_rad
+        exact_frame["encounter"]["azimuth_deg"] = float(np.degrees(az_rad))
+        exact_frame["encounter"]["elevation_rad"] = el_rad
+        exact_frame["encounter"]["elevation_deg"] = float(np.degrees(el_rad))
+        exact_frame["encounter"]["time_to_tca_s"] = 0.0
+
+        exact_frame["action"]["is_firing"] = False
+        exact_frame["action"]["dv_magnitude_mps"] = 0.0
+        exact_frame["action"]["dv_executed_lvlh"] = [0.0, 0.0, 0.0]
+        exact_frame["action"]["thrust_dir_eci"] = [0.0, 0.0, 0.0]
+        exact_frame["action"]["burn_reason"] = "Controlled Closest Approach (TCA)"
+
+        frames.insert(best_i + 1, exact_frame)
+        logger.sat_past_orbit.insert(best_i + 1, [float(x) for x in r_sat_star])
+        logger.ast_past_orbit.insert(best_i + 1, [float(x) for x in r_ast_star])
+
+    return exact_dist
+
+
 def generate_episode_telemetry(
     policy_name: str = "ppo",
     seed: int = 42,
@@ -302,6 +448,9 @@ def generate_episode_telemetry(
             burn_reason="Post-Encounter Flyby (Coasting)",
         )
 
+    # Insert exact frame at the controlled (new) satellite's true closest approach
+    exact_ctrl_min = insert_exact_controlled_tca_frame(logger, env.propagator)
+
     # Compute unmitigated passive trajectory (no action taken) directly from frame nominal states
     passive_orbit = [f["satellite"]["r_nominal_eci"] for f in logger.frames]
     passive_min_d = min(
@@ -310,7 +459,7 @@ def generate_episode_telemetry(
     )
     logger.set_passive_orbit(passive_orbit, passive_min_d)
 
-    controlled_min_d = env._min_encounter_distance_m
+    controlled_min_d = min(env._min_encounter_distance_m, exact_ctrl_min) if exact_ctrl_min is not None else env._min_encounter_distance_m
     hard_radius = env.propagator.collision_radius_m
     evaded = (controlled_min_d > hard_radius) and not env._collision_occurred
 

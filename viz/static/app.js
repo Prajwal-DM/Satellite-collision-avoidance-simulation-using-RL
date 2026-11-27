@@ -806,30 +806,24 @@ function loadTelemetryPayload(data) {
     });
     astTubeGroup.add(astTube);
 
-    // 4. TCA Impact & Clearance Hazard Markers at closest approach
-    let tcaFrameIdx = 0;
-    let minD = Infinity;
-    for (let i = 0; i < telemetryFrames.length; i++) {
-      const f = telemetryFrames[i];
-      const d = f.encounter ? f.encounter.range_m : Infinity;
-      if (d < minD) {
-        minD = d;
-        tcaFrameIdx = i;
-      }
-    }
+    // 4. TCA Impact & Clearance Hazard Markers at respective closest approaches
+    const passTcaIdx = (closestPassFrameIdx >= 0) ? closestPassFrameIdx : 0;
+    const ctrlTcaIdx = (closestCtrlFrameIdx >= 0) ? closestCtrlFrameIdx : 0;
 
-    if (satPassivePts[tcaFrameIdx] && satControlledPts[tcaFrameIdx]) {
+    if (satPassivePts[passTcaIdx]) {
       // Red Collision Hazard Ring at Passive TCA (where passive crashes into asteroid)
-      const passTcaPos = satPassivePts[tcaFrameIdx];
+      const passTcaPos = satPassivePts[passTcaIdx];
       const ringGeo = new THREE.RingGeometry(0.0012, 0.0018, 32);
       const ringMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const passRing = new THREE.Mesh(ringGeo, ringMat);
       passRing.position.copy(passTcaPos);
       passRing.lookAt(passTcaPos.clone().add(new THREE.Vector3(0, 1, 0)));
       tcaMarkerGroup.add(passRing);
+    }
 
-      // Green Clearance Ring at Controlled TCA (safe deflection zone)
-      const ctrlTcaPos = satControlledPts[tcaFrameIdx];
+    if (satControlledPts[ctrlTcaIdx]) {
+      // Green Clearance Ring at Controlled TCA (safe deflection zone for the NEW satellite)
+      const ctrlTcaPos = satControlledPts[ctrlTcaIdx];
       const clearGeo = new THREE.RingGeometry(0.0012, 0.0018, 32);
       const clearMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const clearRing = new THREE.Mesh(clearGeo, clearMat);
@@ -1252,13 +1246,12 @@ function animate(timestamp) {
   lastRenderTime = now;
 
   if (telemetryFrames.length > 0 && isPlaying) {
-    // 1. Encounter Closest Approach Dwell: Hold view for 1.8 seconds at closest approach
+    // 1. Encounter Closest Approach Dwell: Hold view for 1.8 seconds at the NEW (controlled) satellite's closest approach
     const isAtCtrlClosest = (currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl && closestCtrlFrameIdx >= 0);
-    const isAtPassClosest = (currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass && closestPassFrameIdx >= 0 && Math.abs(closestPassFrameIdx - closestCtrlFrameIdx) > 2);
 
-    if (isAtCtrlClosest || isAtPassClosest) {
+    if (isAtCtrlClosest) {
       closestDwellTimer += deltaRealSec;
-      showClosestApproachBanner(isAtCtrlClosest ? 'controlled' : 'passive');
+      showClosestApproachBanner('controlled');
 
       // Keep rendering at 60 FPS without advancing the frame index, allowing user to rotate/inspect
       updateSimulationFrame(0.0);
@@ -1267,25 +1260,24 @@ function animate(timestamp) {
 
       if (closestDwellTimer >= 1.8) {
         closestDwellTimer = 0.0;
-        if (isAtCtrlClosest) hasDweltClosestCtrl = true;
-        if (isAtPassClosest) hasDweltClosestPass = true;
+        hasDweltClosestCtrl = true;
         hideClosestApproachBanner();
       }
       return;
     }
 
-    const frame = telemetryFrames[currentFrameIdx];
-    const frameDt = (frame && frame.dt_s && frame.dt_s > 0) ? frame.dt_s : 2.0;
     const activeSpeed = playbackSpeed; // strictly user-selected speed
-
     frameTimeAccumulator += deltaRealSec * activeSpeed;
-    while (frameTimeAccumulator >= frameDt) {
-      frameTimeAccumulator -= frameDt;
+
+    while (true) {
+      const fCur = telemetryFrames[currentFrameIdx];
+      const stepDt = (fCur && fCur.dt_s && fCur.dt_s > 0) ? fCur.dt_s : 2.0;
+      if (frameTimeAccumulator < stepDt) break;
+      frameTimeAccumulator -= stepDt;
       currentFrameIdx++;
 
-      // Check if advancing into a closest approach frame
-      if ((currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl) ||
-          (currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass && Math.abs(closestPassFrameIdx - closestCtrlFrameIdx) > 2)) {
+      // Check if advancing into the controlled satellite's closest approach frame
+      if (currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl) {
         frameTimeAccumulator = 0.0;
         break;
       }
@@ -1301,13 +1293,10 @@ function animate(timestamp) {
     if (closestCtrlFrameIdx >= 0 && currentFrameIdx < closestCtrlFrameIdx - 5) {
       hasDweltClosestCtrl = false;
     }
-    if (closestPassFrameIdx >= 0 && currentFrameIdx < closestPassFrameIdx - 5) {
-      hasDweltClosestPass = false;
-    }
 
-    const nextFrame = telemetryFrames[Math.min(telemetryFrames.length - 1, currentFrameIdx + 1)];
-    const nextDt = (nextFrame && nextFrame.dt_s && nextFrame.dt_s > 0) ? nextFrame.dt_s : 2.0;
-    const alpha = Math.max(0.0, Math.min(1.0, frameTimeAccumulator / nextDt));
+    const curFrame = telemetryFrames[currentFrameIdx];
+    const curDt = (curFrame && curFrame.dt_s && curFrame.dt_s > 0) ? curFrame.dt_s : 2.0;
+    const alpha = Math.max(0.0, Math.min(1.0, frameTimeAccumulator / curDt));
 
     // Continuous buttery-smooth 60 FPS update with sub-frame interpolation
     updateSimulationFrame(alpha);
