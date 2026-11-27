@@ -23,9 +23,13 @@ import numpy as np
 
 @dataclass
 class RewardWeights:
-    """Weights and parameters for the risk-minimizing reward function."""
+    """Weights and parameters for the risk-minimizing Pareto-optimal reward function."""
     w_terminal_collision: float = 1000.0
     w_terminal_safe: float = 200.0
+    w_terminal_safe_base: float = 100.0        # Base survival bonus at TCA
+    w_terminal_clearance: float = 50.0         # Bounded closest-approach bonus (saturates at r_safe_target_m)
+    w_terminal_fuel_preserved: float = 50.0    # Propellant conservation bonus at TCA
+    dv_budget_ref_mps: float = 100.0           # Reference Delta-v budget for terminal fuel bonus scaling
     w_risk_reduction: float = 50.0  # Reward proportional to risk minimized
     w_miss: float = 20.0            # Continuous clearance potential weight
     w_risk: float = 25.0            # Potential risk penalty weight
@@ -61,6 +65,8 @@ class RewardBreakdown:
     coasting_bonus: float = 0.0
     inaction_penalty: float = 0.0
     is_safe: bool = False
+    terminal_clearance_bonus: float = 0.0
+    terminal_fuel_bonus: float = 0.0
 
 
 class CollisionAvoidanceReward:
@@ -72,6 +78,7 @@ class CollisionAvoidanceReward:
         self.w = weights or RewardWeights()
         self._prev_risk: float = 0.0
         self._previous_potential: float = 0.0
+        self._cumulative_dv_mps: float = 0.0
 
     def compute_risk(self, miss_distance_m: float, pc_value: float) -> float:
         """
@@ -115,9 +122,10 @@ class CollisionAvoidanceReward:
         return float(self.w.w_miss * clearance - self.w.w_risk * risk)
 
     def reset(self, initial_miss_distance_m: float, initial_pc: float) -> None:
-        """Initializes potential function and risk tracker at the start of an episode."""
+        """Initializes potential function, risk tracker, and cumulative Delta-v at episode start."""
         self._prev_risk = self.compute_risk(initial_miss_distance_m, initial_pc)
         self._previous_potential = self.compute_potential(initial_miss_distance_m, initial_pc)
+        self._cumulative_dv_mps = 0.0
 
     def compute_reward(
         self,
@@ -129,13 +137,19 @@ class CollisionAvoidanceReward:
         previous_action: np.ndarray,
         is_terminal: bool,
         is_collision: bool,
+        total_delta_v_spent_mps: Optional[float] = None,
     ) -> Tuple[float, RewardBreakdown]:
         """
-        Computes total reward for the current step under the fine-tuned dual-regime policy:
+        Computes total reward for the current step under the fine-tuned dual-regime Pareto policy:
         - When risk is high: thrusters must fire to reduce risk (risk reduction reward, inaction penalty).
         - Once risk is minimized to the threshold: clearance saturates, coasting is rewarded,
           and any further thrusting is punished.
+        - At TCA terminal step (if safe): awards Bounded Terminal Pareto Reward combining
+          survival base (+100), bounded closest-approach clearance (up to +50, saturating at 500m),
+          and propellant conservation bonus (up to +50).
         """
+        self._cumulative_dv_mps += max(0.0, float(delta_v_spent_mps))
+        cum_dv = float(total_delta_v_spent_mps) if total_delta_v_spent_mps is not None else self._cumulative_dv_mps
         # 1. Direct Risk Reduction Reward ("higher it minimizes more reward it gets")
         current_risk = self.compute_risk(current_miss_m, current_pc)
         delta_risk = self._prev_risk - current_risk
@@ -181,13 +195,24 @@ class CollisionAvoidanceReward:
         # 6. Action smoothness penalty
         smooth_penalty = -self.w.w_smooth * float(np.sum((current_action - previous_action)**2))
 
-        # 7. Terminal bonuses / penalties at TCA
+        # 7. Bounded Terminal Pareto Reward / Collision Penalty at TCA
         terminal_reward = 0.0
+        terminal_clearance_bonus = 0.0
+        terminal_fuel_bonus = 0.0
         if is_terminal:
             if is_collision:
                 terminal_reward = -self.w.w_terminal_collision
             elif (not is_collision) and (current_miss_m >= self.w.r_safe_m) and (current_pc <= self.w.pc_acceptable):
-                terminal_reward = +self.w.w_terminal_safe
+                r_target = max(50.0, self.w.r_safe_target_m)
+                eff_miss = min(r_target, max(0.0, current_miss_m))
+                # Normalized sublinear clearance in [0.0, 1.0], saturating at r_safe_target_m
+                norm_clearance = (eff_miss / (eff_miss + self.w.r_ref_m)) * ((r_target + self.w.r_ref_m) / r_target)
+                terminal_clearance_bonus = self.w.w_terminal_clearance * norm_clearance
+
+                fuel_preserved_ratio = max(0.0, min(1.0, 1.0 - cum_dv / max(1.0, self.w.dv_budget_ref_mps)))
+                terminal_fuel_bonus = self.w.w_terminal_fuel_preserved * fuel_preserved_ratio
+
+                terminal_reward = self.w.w_terminal_safe_base + terminal_clearance_bonus + terminal_fuel_bonus
 
         total = (
             shaping_reward
@@ -214,6 +239,8 @@ class CollisionAvoidanceReward:
             coasting_bonus=float(coasting_bonus),
             inaction_penalty=float(inaction_penalty),
             is_safe=is_safe,
+            terminal_clearance_bonus=float(terminal_clearance_bonus),
+            terminal_fuel_bonus=float(terminal_fuel_bonus),
         )
 
         return float(total), breakdown

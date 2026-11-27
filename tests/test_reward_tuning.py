@@ -141,3 +141,54 @@ def test_clearance_potential_saturates_at_safe_target():
 
     assert phi_at_target == pytest.approx(phi_far, abs=1e-6), "Potential must saturate at r_safe_target_m."
     assert phi_at_target == pytest.approx(phi_extreme, abs=1e-6), "Potential must remain constant beyond safe target."
+
+
+def test_bounded_terminal_pareto_reward_hierarchy():
+    """
+    Tests the Bounded Terminal Pareto Reward:
+    1. Collision penalty (-1000) dominates all positive bonuses.
+    2. Higher safe closest approach up to 500m earns higher clearance bonus, then saturates.
+    3. Lower total Delta-v spent earns higher fuel preservation bonus.
+    4. Maximum terminal safe reward is strictly bounded at +200.0.
+    """
+    calc = CollisionAvoidanceReward()
+
+    def eval_terminal(miss_m, pc, total_dv, is_col=False):
+        calc.reset(initial_miss_distance_m=miss_m, initial_pc=pc)
+        _, b = calc.compute_reward(
+            current_miss_m=miss_m,
+            current_pc=pc,
+            delta_v_spent_mps=0.0,
+            orbit_deviation_m=100.0,
+            current_action=np.zeros(3, dtype=np.float32),
+            previous_action=np.zeros(3, dtype=np.float32),
+            is_terminal=True,
+            is_collision=is_col,
+            total_delta_v_spent_mps=total_dv,
+        )
+        return b
+
+    b_col = eval_terminal(5.0, 0.9, 5.0, is_col=True)
+    assert b_col.terminal_reward == pytest.approx(-1000.0)
+
+    b_tight = eval_terminal(60.0, 1e-6, 15.0)
+    b_optimal = eval_terminal(500.0, 1e-6, 15.0)
+    b_overshoot = eval_terminal(5000.0, 1e-6, 15.0)
+    b_wasteful = eval_terminal(500.0, 1e-6, 80.0)
+
+    # Higher closest approach up to 500m gives higher terminal reward
+    assert b_optimal.terminal_clearance_bonus > b_tight.terminal_clearance_bonus
+    assert b_optimal.terminal_reward > b_tight.terminal_reward
+
+    # Saturates at 500m (no reward for overshooting to 5000m)
+    assert b_overshoot.terminal_clearance_bonus == pytest.approx(b_optimal.terminal_clearance_bonus, abs=1e-6)
+    assert b_overshoot.terminal_reward == pytest.approx(b_optimal.terminal_reward, abs=1e-6)
+
+    # Fuel conservation rewarded
+    assert b_optimal.terminal_fuel_bonus > b_wasteful.terminal_fuel_bonus
+    assert b_optimal.terminal_reward > b_wasteful.terminal_reward
+
+    # Strictly bounded in [100, 200]
+    assert 100.0 <= b_tight.terminal_reward <= 200.0
+    assert 100.0 <= b_optimal.terminal_reward <= 200.0
+    assert b_optimal.terminal_clearance_bonus == pytest.approx(50.0, abs=1e-6)
