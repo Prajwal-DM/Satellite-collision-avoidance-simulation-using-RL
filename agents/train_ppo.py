@@ -120,7 +120,7 @@ def train_ppo(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default="configs/training/ppo_config.yaml")
-    parser.add_argument("--timesteps", type=int, default=60000)
+    parser.add_argument("--timesteps", type=int, default=None)
     parser.add_argument("--no-cov", action="store_true", help="Ablation: zero out covariance in observations")
     parser.add_argument("--discrete", action="store_true", help="Use discrete action space")
     parser.add_argument("--output", type=str, default=None)

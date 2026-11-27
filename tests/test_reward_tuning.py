@@ -192,3 +192,31 @@ def test_bounded_terminal_pareto_reward_hierarchy():
     assert 100.0 <= b_tight.terminal_reward <= 200.0
     assert 100.0 <= b_optimal.terminal_reward <= 200.0
     assert b_optimal.terminal_clearance_bonus == pytest.approx(50.0, abs=1e-6)
+
+
+def test_env_cw_projection_and_deadzone():
+    """
+    Verify:
+    1. Continuous thruster deadzone (||act|| <= 0.10) executes 0.0 m/s Delta-v so agents can coast cleanly.
+    2. Early evasive burn immediately reflects projected TCA miss distance and transitions to safe coasting.
+    """
+    from envs.asteroid_dodger_env import AsteroidDodgerEnv
+
+    env = AsteroidDodgerEnv(regime="tactical", include_covariance=True)
+    obs, info = env.reset(seed=1000)
+
+    # Small residual action inside deadzone must produce zero thrust
+    _, _, _, _, info_dead = env.step(np.array([0.05, -0.04, 0.03], dtype=np.float32))
+    assert info_dead["delta_v_spent_mps"] == 0.0
+
+    # Optimal early single burn immediately jumps projected TCA miss > 200m and Pc -> 0
+    obs, info = env.reset(seed=1000)
+    _, _, _, _, info_burn = env.step(np.array([0.84, 0.52, -0.14], dtype=np.float32))
+    assert info_burn["miss_distance_m"] > 500.0
+    assert info_burn["pc"] <= 1e-5
+    assert info_burn["reward_breakdown"].is_safe is True
+
+    # Next coasting step immediately earns coasting_bonus (+2.0) with zero inaction_penalty
+    _, _, _, _, info_coast = env.step(np.zeros(3, dtype=np.float32))
+    assert info_coast["reward_breakdown"].coasting_bonus == pytest.approx(2.0)
+    assert info_coast["reward_breakdown"].inaction_penalty == 0.0

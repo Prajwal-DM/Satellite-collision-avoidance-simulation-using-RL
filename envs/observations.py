@@ -19,7 +19,7 @@ from sensing.covariance import BPlaneEncounterGeometry
 @dataclass
 class NormalizationConstants:
     """Normalization scaling factors for observation features."""
-    r_norm_m: float = 50000.0  # 50 km position normalization
+    r_norm_m: float = 500000.0  # 500 km position normalization (unclipped up to 5000 km)
     v_norm_mps: float = 1000.0  # 1 km/s velocity normalization
     sigma_r_norm_m: float = 200.0  # 200 m position uncertainty normalization
     sigma_v_norm_mps: float = 5.0  # 5 m/s velocity uncertainty normalization

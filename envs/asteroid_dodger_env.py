@@ -17,7 +17,7 @@ from gymnasium import spaces
 from physics.constants import MU_EARTH, R_EARTH
 from physics.thruster import ThrusterModel
 from physics.system_propagator import SystemPropagator
-from physics.frames import eci_to_lvlh, lvlh_to_eci, b_plane_basis
+from physics.frames import eci_to_lvlh, lvlh_to_eci, lvlh_to_eci_dcm, b_plane_basis
 from physics.gravity import point_mass_acceleration
 from physics.relative_motion import cw_propagate
 from scipy.integrate import solve_ivp
@@ -162,13 +162,48 @@ class AsteroidDodgerEnv(gym.Env):
 
     def _compute_b_plane_and_pc(self, tau_to_tca: float) -> Tuple[BPlaneEncounterGeometry, float]:
         """
-        Computes the effective B-plane encounter geometry and Foster collision probability.
-        Accounts for any host satellite evasive displacement deflecting away from the unmitigated encounter line.
+        Computes the projected B-plane encounter geometry and Foster collision probability at TCA.
+        Projects the host satellite's perturbation (position AND velocity) relative to its
+        unmaneuvered nominal orbit forward by tau_to_tca via Clohessy-Wiltshire dynamics so
+        early evasive burns immediately register their true deflection at TCA.
         """
         combined_radius = self.propagator.collision_radius_m
-        r_dev_eci = self._y_coupled[0:3] - self._r_sat_nominal
         v_rel_eci = self._y_coupled[10:13] - self._y_coupled[3:6]
         v_rel_norm = float(np.linalg.norm(v_rel_eci))
+
+        if tau_to_tca > 1e-3 and self._y_coupled_nominal is not None:
+            r_nom = self._y_coupled_nominal[0:3]
+            v_nom = self._y_coupled_nominal[3:6]
+            r_sat = self._y_coupled[0:3]
+            v_sat = self._y_coupled[3:6]
+
+            dr_lvlh, dv_lvlh = eci_to_lvlh(r_nom, v_nom, r_sat, v_sat)
+            if float(np.linalg.norm(dr_lvlh)) > 1e-6 or float(np.linalg.norm(dv_lvlh)) > 1e-6:
+                r_nom_norm = float(np.linalg.norm(r_nom))
+                chief_n = float(np.sqrt(MU_EARTH / (r_nom_norm ** 3))) if r_nom_norm > 1.0 else 0.0011
+                state_tca_lvlh = cw_propagate(np.concatenate([dr_lvlh, dv_lvlh]), tau_to_tca, chief_n)
+
+                dcm_now = lvlh_to_eci_dcm(r_nom, v_nom)
+                dr_tca_unrot = dcm_now @ state_tca_lvlh[0:3]
+
+                h_vec = np.cross(r_nom, v_nom)
+                h_norm = float(np.linalg.norm(h_vec))
+                if h_norm > 1e-6:
+                    h_hat = h_vec / h_norm
+                    theta = chief_n * tau_to_tca
+                    cos_t = float(np.cos(theta))
+                    sin_t = float(np.sin(theta))
+                    r_dev_eci = (
+                        dr_tca_unrot * cos_t
+                        + np.cross(h_hat, dr_tca_unrot) * sin_t
+                        + h_hat * float(np.dot(h_hat, dr_tca_unrot)) * (1.0 - cos_t)
+                    )
+                else:
+                    r_dev_eci = dr_tca_unrot
+            else:
+                r_dev_eci = np.zeros(3)
+        else:
+            r_dev_eci = self._y_coupled[0:3] - self._r_sat_nominal
 
         if v_rel_norm > 1e-3:
             i_B, j_B, k_B = b_plane_basis(v_rel_eci)
@@ -233,9 +268,11 @@ class AsteroidDodgerEnv(gym.Env):
         else:
             act_cont = np.asarray(action, dtype=float)
             act_norm = float(np.linalg.norm(act_cont))
-            if act_norm > 1.0:
-                act_cont = act_cont / act_norm
-            return act_cont * self.max_delta_v_per_step
+            deadzone = 0.10
+            if act_norm <= deadzone:
+                return np.zeros(3)
+            eff_norm = min(1.0, (act_norm - deadzone) / (1.0 - deadzone))
+            return (act_cont / act_norm) * eff_norm * self.max_delta_v_per_step
 
     def reset(
         self,

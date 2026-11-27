@@ -90,7 +90,7 @@ class OptimalBPlanePolicy(BaseCollisionAvoidancePolicy):
         # Check if within trigger window and at risk (Pc > 1e-4 or miss < R_safe)
         if time_to_tca <= self.lead_time_trigger_s and (pc > 1e-4 or miss_dist < self.r_safe_m):
             # Extract estimated relative velocity and position from observation
-            r_rel_norm = obs[0:3] * 50000.0  # Denormalize
+            r_rel_norm = obs[0:3] * 500000.0  # Denormalize
             v_rel_norm = obs[3:6] * 1000.0
 
             # B-plane projection basis
@@ -221,7 +221,7 @@ class CWMPCBaselinePolicy(BaseCollisionAvoidancePolicy):
             return np.zeros(3, dtype=np.float32)
 
         # Relative state in LVLH from observation
-        r_rel_est = obs[0:3] * 50000.0
+        r_rel_est = obs[0:3] * 500000.0
         v_rel_est = obs[3:6] * 1000.0
 
         i_B, j_B, _ = b_plane_basis(v_rel_est)

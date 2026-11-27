@@ -38,10 +38,11 @@ class RewardWeights:
     w_coasting_bonus: float = 2.0   # Positive reward for coasting once safe
     w_inaction_penalty: float = 5.0 # Penalty for idling when risk is critically high
     w_orbit: float = 0.05           # Low orbit slot deviation penalty
-    w_smooth: float = 0.0           # Smoothness removed per user instruction
+    w_smooth: float = 0.5           # Directional smoothness penalty to hold single burn axis
     gamma_discount: float = 0.99
     r_ref_m: float = 250.0          # Sublinear clearance scale distance (m)
-    r_safe_target_m: float = 500.0  # Safe clearance target where risk is minimized (m)
+    r_safe_coast_m: float = 200.0   # Safe coasting distance threshold where collision risk is minimized (m)
+    r_safe_target_m: float = 500.0  # Pareto upper clearance target where shaping & terminal bonus saturate (m)
     pc_safe_threshold: float = 1e-5 # Target safe Pc threshold
     delta_v_max_mps: float = 5.0    # Max delta-v per step
     orbit_dev_max_m: float = 2000.0
@@ -91,20 +92,20 @@ class CollisionAvoidanceReward:
         # Risk from Pc: normalized to [0, 1.0] over [pc_safe_threshold, 1.0]
         risk_pc = max(0.0, (log_pc - log_safe) / (-log_safe))
 
-        # Risk from miss distance proximity deficit: 1.0 when miss=0, 0.0 when miss >= r_safe_target_m
-        r_target = max(50.0, self.w.r_safe_target_m)  # default 500m
-        risk_prox = max(0.0, (r_target - min(r_target, miss_distance_m)) / r_target)
+        # Risk from miss distance proximity deficit: 1.0 when miss=0, 0.0 when miss >= r_safe_coast_m
+        r_coast = max(50.0, self.w.r_safe_coast_m)  # default 200m
+        risk_prox = max(0.0, (r_coast - min(r_coast, miss_distance_m)) / r_coast)
 
         # Composite risk index: 65% collision probability weight + 35% geometric proximity deficit
         return float(0.65 * risk_pc + 0.35 * risk_prox)
 
     def is_risk_minimized(self, miss_distance_m: float, pc_value: float) -> bool:
         """
-        Returns True if risk has been minimized to the safe operational threshold:
+        Returns True if risk has been minimized to the safe coasting operational threshold:
         1. Collision probability Pc <= pc_safe_threshold (e.g. <= 1e-5)
-        2. Miss distance >= r_safe_target_m (e.g. >= 500m)
+        2. Miss distance >= r_safe_coast_m (e.g. >= 200m)
         """
-        return bool(pc_value <= self.w.pc_safe_threshold and miss_distance_m >= self.w.r_safe_target_m)
+        return bool(pc_value <= self.w.pc_safe_threshold and miss_distance_m >= self.w.r_safe_coast_m)
 
     def compute_potential(self, miss_distance_m: float, pc_value: float) -> float:
         """
