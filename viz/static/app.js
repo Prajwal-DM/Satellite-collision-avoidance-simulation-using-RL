@@ -52,9 +52,9 @@ const SCALE_COSMIC = 1.0 / 100000.0; // 100 km -> 1 unit
  */
 function createVolumetricArrow(options = {}) {
   const color = options.color || 0x00f0ff;
-  const shaftRadius = options.shaftRadius || 0.00025; // sleek laser line
-  const coneRadius = options.coneRadius || 0.0008;
-  const coneHeight = options.coneHeight || 0.0018;
+  const shaftRadius = options.shaftRadius || 0.000015; // 1.5m laser line
+  const coneRadius = options.coneRadius || 0.00005;   // 5m cone tip
+  const coneHeight = options.coneHeight || 0.00012;  // 12m tip length
 
   const group = new THREE.Group();
 
@@ -100,8 +100,8 @@ function createVolumetricArrow(options = {}) {
     const up = new THREE.Vector3(0, 1, 0);
     group.quaternion.setFromUnitVectors(up, normDir);
 
-    const totalLen = Math.max(0.004, length || 0.012);
-    const shaftLen = Math.max(0.001, totalLen - coneHeight);
+    const totalLen = Math.max(0.00015, length || 0.0004);
+    const shaftLen = Math.max(0.00003, totalLen - coneHeight);
 
     // Scale shaft along Y to shaftLen without distorting radius
     shaftMesh.scale.set(1.0, shaftLen, 1.0);
@@ -151,12 +151,12 @@ function init() {
   scene.background = new THREE.Color(0x050811);
   scene.fog = new THREE.FogExp2(0x050811, 0.00005);
 
-  // Camera
-  camera = new THREE.PerspectiveCamera(45, width / height, 0.0005, 5000);
+  // Camera (near = 1m with logarithmicDepthBuffer for true meter-to-cosmic range precision)
+  camera = new THREE.PerspectiveCamera(45, width / height, 0.00001, 5000);
   camera.position.set(0, 80, 150);
 
   // Renderer
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
   renderer.setSize(width, height);
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.shadowMap.enabled = true;
@@ -166,6 +166,7 @@ function init() {
   controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
+  controls.minDistance = 0.00005; // allow zooming to 5m from satellite
 
   // Lighting
   const ambientLight = new THREE.AmbientLight(0x334155, 1.2);
@@ -184,12 +185,12 @@ function init() {
   // Spacecraft Model
   createSpacecraft();
 
-  // Dynamic Sleek Line Acceleration Vector Arrow (length depicts burn value)
+  // Dynamic Sleek Line Acceleration Vector Arrow (scaled for ~19m average satellite)
   accelArrowGroup = createVolumetricArrow({
     color: 0x00f0ff,
-    shaftRadius: 0.00025,
-    coneRadius: 0.0008,
-    coneHeight: 0.0018,
+    shaftRadius: 0.000015,
+    coneRadius: 0.00005,
+    coneHeight: 0.00012,
   });
   accelArrowGroup.visible = false;
   scene.add(accelArrowGroup);
@@ -359,8 +360,8 @@ function createSpacecraft() {
   nozzleMesh.rotateX(Math.PI / 2);
   satGroup.add(nozzleMesh);
 
-  // 6. Thruster Plume Dynamic Flash Cone in scene
-  const plumeGeo = new THREE.ConeGeometry(0.0005, 0.0025, 12);
+  // 6. Thruster Plume Dynamic Flash Cone in scene (scaled to average spacecraft nozzle)
+  const plumeGeo = new THREE.ConeGeometry(0.000015, 0.00008, 12);
   const plumeMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -370,14 +371,16 @@ function createSpacecraft() {
   plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
   scene.add(plumeMesh);
 
+  // Scale spacecraft to true average LEO satellite proportions (~4m x 6m bus, ~19m solar wingspan)
+  satGroup.scale.setScalar(0.025);
   scene.add(satGroup);
 }
 
 /**
- * Creates the space debris sphere mesh.
+ * Creates the space debris sphere mesh at true physical meter scale.
  */
 function createAsteroid() {
-  const astGeo = new THREE.SphereGeometry(0.0015, 32, 32);
+  const astGeo = new THREE.SphereGeometry(0.000065, 32, 32);
   const astMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
     roughness: 0.65,
@@ -390,12 +393,12 @@ function createAsteroid() {
 function rebuildAsteroidMesh(seed, radiusM) {
   if (!asteroidMesh) return;
   if (asteroidMesh.geometry) asteroidMesh.geometry.dispose();
-  asteroidMesh.geometry = new THREE.SphereGeometry(0.0015, 32, 32);
+  asteroidMesh.geometry = new THREE.SphereGeometry(0.000065, 32, 32);
 
-  // Visual scale proportional to physical debris radius (6.5m -> 1.0)
+  // True 1:1 physical debris scale (6.5m base -> 1.0)
   const baseRadiusM = 6.5;
   const rM = (radiusM && radiusM > 0) ? radiusM : 6.5;
-  const visualScale = Math.max(0.6, Math.min(1.8, rM / baseRadiusM));
+  const visualScale = Math.max(0.25, Math.min(3.0, rM / baseRadiusM));
   asteroidMesh.scale.set(visualScale, visualScale, visualScale);
 }
 
@@ -444,6 +447,7 @@ function createGhostSpacecraft() {
   rightPanel.position.set(0.0027, 0, 0);
   group.add(rightPanel);
 
+  group.scale.setScalar(0.025);
   return group;
 }
 
@@ -460,8 +464,8 @@ function createDimensionRuler() {
   ]);
   const lineMat = new THREE.LineDashedMaterial({
     color: 0x38bdf8,
-    dashSize: 0.004,
-    gapSize: 0.003,
+    dashSize: 0.0003,
+    gapSize: 0.0002,
     linewidth: 2,
     transparent: true,
     opacity: 0.9,
@@ -540,7 +544,7 @@ function createVolumetricTrajectoryTube(points, options = {}) {
   const color = options.color || 0x38bdf8;
   const emissive = options.emissive || color;
   const emissiveIntensity = options.emissiveIntensity !== undefined ? options.emissiveIntensity : 0.8;
-  const radius = options.radius || 0.00028;
+  const radius = options.radius || 0.00002;
   const radialSegments = options.radialSegments || 8;
   const opacity = options.opacity !== undefined ? options.opacity : 0.9;
   const isDashed = options.isDashed || false;
@@ -551,7 +555,7 @@ function createVolumetricTrajectoryTube(points, options = {}) {
   // Filter out any duplicate adjacent points
   const validPts = [points[0]];
   for (let i = 1; i < points.length; i++) {
-    if (points[i].distanceToSquared(validPts[validPts.length - 1]) > 1e-6) {
+    if (points[i].distanceToSquared(validPts[validPts.length - 1]) > 1e-10) {
       validPts.push(points[i]);
     }
   }
@@ -773,12 +777,12 @@ function loadTelemetryPayload(data) {
       astTrajectoryPts.push(new THREE.Vector3(aR[0] * SCALE_COSMIC, aR[1] * SCALE_COSMIC, aR[2] * SCALE_COSMIC));
     }
 
-    // 1. Controlled Trajectory: Neon Cyan Solid 3D Volumetric Tube
+    // 1. Controlled Trajectory: Neon Cyan Solid 3D Volumetric Tube (2.0m radius)
     const ctrlTube = createVolumetricTrajectoryTube(satControlledPts, {
       color: 0x00f0ff,
       emissive: 0x0284c7,
       emissiveIntensity: 0.9,
-      radius: 0.00028,
+      radius: 0.00002,
       opacity: 0.85,
       isDashed: false,
     });
@@ -789,7 +793,7 @@ function loadTelemetryPayload(data) {
       color: 0xef4444,
       emissive: 0xdc2626,
       emissiveIntensity: 1.0,
-      radius: 0.00028,
+      radius: 0.00002,
       opacity: 0.90,
       isDashed: true,
     });
@@ -800,7 +804,7 @@ function loadTelemetryPayload(data) {
       color: 0xf59e0b,
       emissive: 0xd97706,
       emissiveIntensity: 0.85,
-      radius: 0.00028,
+      radius: 0.00002,
       opacity: 0.85,
       isDashed: false,
     });
@@ -813,7 +817,7 @@ function loadTelemetryPayload(data) {
     if (satPassivePts[passTcaIdx]) {
       // Red Collision Hazard Ring at Passive TCA (where passive crashes into asteroid)
       const passTcaPos = satPassivePts[passTcaIdx];
-      const ringGeo = new THREE.RingGeometry(0.0012, 0.0018, 32);
+      const ringGeo = new THREE.RingGeometry(0.00010, 0.00014, 32);
       const ringMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const passRing = new THREE.Mesh(ringGeo, ringMat);
       passRing.position.copy(passTcaPos);
@@ -824,7 +828,7 @@ function loadTelemetryPayload(data) {
     if (satControlledPts[ctrlTcaIdx]) {
       // Green Clearance Ring at Controlled TCA (safe deflection zone for the NEW satellite)
       const ctrlTcaPos = satControlledPts[ctrlTcaIdx];
-      const clearGeo = new THREE.RingGeometry(0.0012, 0.0018, 32);
+      const clearGeo = new THREE.RingGeometry(0.00010, 0.00014, 32);
       const clearMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
       const clearRing = new THREE.Mesh(clearGeo, clearMat);
       clearRing.position.copy(ctrlTcaPos);
@@ -962,26 +966,26 @@ function updateManeuverMarkers(events) {
     const y = loc[1] * SCALE_COSMIC;
     const z = loc[2] * SCALE_COSMIC;
 
-    // Sleek glowing burn node on trajectory (subtle bead on the trajectory line, never hiding the satellite)
-    const geo = new THREE.SphereGeometry(0.00045, 8, 8);
+    // Sleek glowing burn node on trajectory (subtle 3.5m bead on the trajectory line)
+    const geo = new THREE.SphereGeometry(0.000035, 8, 8);
     const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     const marker = new THREE.Mesh(geo, mat);
     marker.position.set(x, y, z);
     maneuverMarkerGroup.add(marker);
 
-    // Sleek line-style acceleration vector tick (slender line, slightly thicker than trajectory line)
+    // Sleek line-style acceleration vector tick
     const dir = new THREE.Vector3(evt.thrust_dir_eci[0], evt.thrust_dir_eci[1], evt.thrust_dir_eci[2]);
     if (dir.lengthSq() > 1e-4) {
       dir.normalize();
       const markerArrow = createVolumetricArrow({
         color: 0x00f0ff,
-        shaftRadius: 0.00025,
-        coneRadius: 0.0008,
-        coneHeight: 0.0018,
+        shaftRadius: 0.000015,
+        coneRadius: 0.00005,
+        coneHeight: 0.00012,
       });
       markerArrow.position.set(x, y, z);
       // Compact length proportional to Delta-V
-      const arrowLen = Math.max(0.004, Math.min(0.015, 0.003 + evt.dv_mps * 0.012));
+      const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + evt.dv_mps * 0.0005));
       markerArrow.setVector(dir, arrowLen);
       markerArrow.setOpacity(0.8);
       maneuverMarkerGroup.add(markerArrow);
@@ -1444,16 +1448,16 @@ function updateSimulationFrame(alpha = 0.0) {
     if (accelArrowGroup) {
       accelArrowGroup.position.set(satX, satY, satZ);
       const burnVal = f0.action.dv_magnitude_mps || 0.0;
-      const arrowLen = Math.max(0.004, Math.min(0.015, 0.003 + burnVal * 0.012));
+      const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + burnVal * 0.0005));
       accelArrowGroup.setVector(tDir, arrowLen);
       accelArrowGroup.setOpacity(1.0);
     }
 
     if (plumeMesh) {
       plumeMesh.material.opacity = 0.95;
-      const plumePos = new THREE.Vector3(satX - tDir.x * 0.0016, satY - tDir.y * 0.0016, satZ - tDir.z * 0.0016);
+      const plumePos = new THREE.Vector3(satX - tDir.x * 0.00004, satY - tDir.y * 0.00004, satZ - tDir.z * 0.00004);
       plumeMesh.position.copy(plumePos);
-      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 0.005, satY - tDir.y * 0.005, satZ - tDir.z * 0.005);
+      const exhaustTarget = new THREE.Vector3(satX - tDir.x * 0.00015, satY - tDir.y * 0.00015, satZ - tDir.z * 0.00015);
       plumeMesh.lookAt(exhaustTarget);
       plumeMesh.rotateX(Math.PI / 2);
     }
@@ -1464,7 +1468,7 @@ function updateSimulationFrame(alpha = 0.0) {
     if (lastBurnInfo && arrowMode === 'persistent') {
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.004, Math.min(0.015, 0.003 + lastBurnInfo.dv * 0.012));
+        const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + lastBurnInfo.dv * 0.0005));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(0.85);
       }
@@ -1472,7 +1476,7 @@ function updateSimulationFrame(alpha = 0.0) {
       const decay = 1.0 - (currentFrameIdx - lastBurnInfo.frameIdx) / 25.0;
       if (accelArrowGroup) {
         accelArrowGroup.position.set(satX, satY, satZ);
-        const arrowLen = Math.max(0.004, Math.min(0.015, 0.003 + lastBurnInfo.dv * 0.012));
+        const arrowLen = Math.max(0.0002, Math.min(0.0008, 0.00015 + lastBurnInfo.dv * 0.0005));
         accelArrowGroup.setVector(lastBurnInfo.dir, arrowLen);
         accelArrowGroup.setOpacity(decay * 0.85);
       }
@@ -1489,14 +1493,17 @@ function updateSimulationFrame(alpha = 0.0) {
       const sepUnits = pSat.distanceTo(pGhost);
       const sepM = sepUnits / SCALE_COSMIC;
 
-      if (sepM > 50.0) {
+      if (sepM > 20.0) {
         dimensionRulerGroup.visible = true;
         dimensionRulerLine.geometry.setFromPoints([pSat, pGhost]);
         dimensionRulerLine.geometry.computeBoundingSphere();
         dimensionRulerLine.computeLineDistances();
 
         const mid = pSat.clone().add(pGhost).multiplyScalar(0.5);
-        dimensionRulerSprite.position.set(mid.x, mid.y + 0.0025, mid.z);
+        const camDist = camera.position.distanceTo(mid);
+        const spriteW = Math.max(0.0003, camDist * 0.22);
+        dimensionRulerSprite.scale.set(spriteW, spriteW * (72.0 / 380.0), 1.0);
+        dimensionRulerSprite.position.set(mid.x, mid.y + camDist * 0.04, mid.z);
 
         const labelText = sepM >= 1000.0 ? `⟷ ${(sepM / 1000.0).toFixed(2)} km (${sepM.toFixed(0)} m) ⟷` : `⟷ ${sepM.toFixed(0)} m ⟷`;
         updateDimensionSprite(dimensionRulerSprite, labelText);
@@ -1560,13 +1567,13 @@ function updateTrails(idx, curSatX, curSatY, curSatZ, curAstX, curAstY, curAstZ)
 function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
   if (cameraMode === 'chase') {
     controls.target.set(satX, satY, satZ);
-    camera.position.set(satX + 0.035, satY + 0.022, satZ + 0.055);
+    camera.position.set(satX + 0.0006, satY + 0.0004, satZ + 0.0010);
   } else if (cameraMode === 'encounter') {
     const midX = (satX + astX) / 2.0;
     const midY = (satY + astY) / 2.0;
     const midZ = (satZ + astZ) / 2.0;
     controls.target.set(midX, midY, midZ);
-    camera.position.set(midX + 0.06, midY + 0.045, midZ + 0.09);
+    camera.position.set(midX + 0.0025, midY + 0.0018, midZ + 0.0038);
   } else if (cameraMode === 'orbit') {
     controls.target.set(0, 0, 0);
     camera.position.set(0, 120, 220);
@@ -1576,7 +1583,7 @@ function resetCameraForCurrentMode(satX, satY, satZ, astX, astY, astZ) {
     const dz = satZ - astZ;
     const dist = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1.0;
     controls.target.set(satX, satY, satZ);
-    camera.position.set(satX - (dx/dist)*0.18, satY - (dy/dist)*0.18 + 0.05, satZ - (dz/dist)*0.18);
+    camera.position.set(satX - (dx/dist)*0.003, satY - (dy/dist)*0.003 + 0.0008, satZ - (dz/dist)*0.003);
   }
   controls.update();
   prevCameraTarget = controls.target.clone();
