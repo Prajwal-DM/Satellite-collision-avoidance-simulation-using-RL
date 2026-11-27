@@ -1002,12 +1002,12 @@ function showClosestApproachBanner(type) {
     banner.classList.add('danger');
     if (icon) icon.textContent = '💥';
     const distText = minPassiveDistanceM >= 1000.0 ? `${(minPassiveDistanceM / 1000.0).toFixed(2)} km` : `${minPassiveDistanceM.toFixed(1)} m`;
-    text.textContent = `COLLISION COURSE IMPACT POINT: ${distText} (PASSIVE COLLISION DWELL)`;
+    text.textContent = `CLOSEST APPROACH (OLD PATH): ${distText} (COLLISION POINT)`;
   } else {
     banner.classList.add('safe');
     if (icon) icon.textContent = '🎯';
     const distText = minControlledDistanceM >= 1000.0 ? `${(minControlledDistanceM / 1000.0).toFixed(2)} km` : `${minControlledDistanceM.toFixed(1)} m`;
-    text.textContent = `CLOSEST APPROACH TO SATELLITE: ${distText} (HOLDING VIEW)`;
+    text.textContent = `CLOSEST APPROACH (NEW PATH): ${distText} (HOLDING VIEW)`;
   }
 }
 
@@ -1246,12 +1246,13 @@ function animate(timestamp) {
   lastRenderTime = now;
 
   if (telemetryFrames.length > 0 && isPlaying) {
-    // 1. Encounter Closest Approach Dwell: Hold view for 1.8 seconds at the NEW (controlled) satellite's closest approach
+    // 1. Encounter Closest Approach Dwell: Hold view for 1.8 seconds at closest approach of BOTH paths
     const isAtCtrlClosest = (currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl && closestCtrlFrameIdx >= 0);
+    const isAtPassClosest = (!isAtCtrlClosest && currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass && closestPassFrameIdx >= 0);
 
-    if (isAtCtrlClosest) {
+    if (isAtCtrlClosest || isAtPassClosest) {
       closestDwellTimer += deltaRealSec;
-      showClosestApproachBanner('controlled');
+      showClosestApproachBanner(isAtCtrlClosest ? 'controlled' : 'passive');
 
       // Keep rendering at 60 FPS without advancing the frame index, allowing user to rotate/inspect
       updateSimulationFrame(0.0);
@@ -1260,7 +1261,12 @@ function animate(timestamp) {
 
       if (closestDwellTimer >= 1.8) {
         closestDwellTimer = 0.0;
-        hasDweltClosestCtrl = true;
+        if (isAtCtrlClosest) {
+          hasDweltClosestCtrl = true;
+          // If both paths reach closest approach on the exact same frame (e.g. passive policy), mark both done
+          if (closestPassFrameIdx === closestCtrlFrameIdx) hasDweltClosestPass = true;
+        }
+        if (isAtPassClosest) hasDweltClosestPass = true;
         hideClosestApproachBanner();
       }
       return;
@@ -1276,8 +1282,9 @@ function animate(timestamp) {
       frameTimeAccumulator -= stepDt;
       currentFrameIdx++;
 
-      // Check if advancing into the controlled satellite's closest approach frame
-      if (currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl) {
+      // Check if advancing into either closest approach frame (new path or old path)
+      if ((currentFrameIdx === closestCtrlFrameIdx && !hasDweltClosestCtrl) ||
+          (currentFrameIdx === closestPassFrameIdx && !hasDweltClosestPass)) {
         frameTimeAccumulator = 0.0;
         break;
       }
@@ -1292,6 +1299,9 @@ function animate(timestamp) {
     // Re-arm closest approach dwell if user manually jumped / scrubbed backwards
     if (closestCtrlFrameIdx >= 0 && currentFrameIdx < closestCtrlFrameIdx - 5) {
       hasDweltClosestCtrl = false;
+    }
+    if (closestPassFrameIdx >= 0 && currentFrameIdx < closestPassFrameIdx - 5) {
+      hasDweltClosestPass = false;
     }
 
     const curFrame = telemetryFrames[currentFrameIdx];
