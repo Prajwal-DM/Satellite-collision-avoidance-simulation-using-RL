@@ -1,134 +1,153 @@
-# Aegis-Orbit: Autonomous Satellite Collision Avoidance via Reinforcement Learning
+# Asteroid Dodger — Autonomous Satellite Collision Avoidance
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
-[![Gymnasium](https://img.shields.io/badge/Gymnasium-1.4.0-brightgreen.svg)](https://gymnasium.farama.org/)
-[![Stable-Baselines3](https://img.shields.io/badge/Stable--Baselines3-2.9.2-orange.svg)](https://stable-baselines3.readthedocs.io/)
-[![Three.js](https://img.shields.io/badge/Visualization-Three.js%20WebGL-black.svg)](https://threejs.org/)
-[![Tests Passing](https://img.shields.io/badge/pytest-48%20passed-success.svg)](file:///tests)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://www.python.org/)
+[![Gymnasium](https://img.shields.io/badge/Environment-Gymnasium-0081A5.svg)](https://gymnasium.farama.org/)
+[![Stable-Baselines3](https://img.shields.io/badge/RL-Stable--Baselines3-F97316.svg)](https://stable-baselines3.readthedocs.io/)
+[![Three.js](https://img.shields.io/badge/3D%20Visualizer-Three.js%20WebGL-111827.svg)](https://threejs.org/)
+[![Tests](https://img.shields.io/badge/pytest-58%20passed-22C55E.svg)](tests/)
 
-A scientifically verified, high-fidelity simulation and deep reinforcement learning framework in which an autonomous satellite avoids incoming space debris and asteroids under partial observability (POMDP), realistic sensor noise, state estimation uncertainty, and physical propellant constraints.
-
----
-
-## 🌟 Key Highlights
-
-- **Physically Accurate Dynamics:** Coupled 13-state nonlinear equations of motion integrated via adaptive 8th-order Runge-Kutta (DOP853), incorporating Earth geopotential oblateness ($J_2$), continuous exponential atmospheric drag with planetary rotation, and Tsiolkovsky rocket mass depletion.
-- **Strict Partial Observability (POMDP):** Policy never observes ground truth. Onboard observations are synthesized exclusively from an Extended Kalman Filter (EKF), 6x6 covariance propagation to Time of Closest Approach (TCA), and B-plane collision probability ($P_c$) projection.
-- **Closed-Form Collision Probability ($P_c$):** Implements Foster's 2D encounter-plane method with closed-form Gaussian error function (`erf`) integration, evaluated in $0.20\text{ ms}$ and validated against 300,000 Monte Carlo draws.
-- **Rigorous 1,200-Episode Benchmark:** Evaluates trained PPO and SAC agents against 4 classical astrodynamics baselines (Passive, Optimal B-Plane Deflection, Threshold-$P_c$, and CW-MPC) with 95% Wilson score confidence intervals and stratified ablation studies.
-- **Polished 3D WebGL / Three.js Visualizer:** Interactive aerospace telemetry cockpit featuring Earth limb scattering, 3-sigma covariance ellipsoids, a dynamic 2D B-plane encounter canvas, approach sky-dome radar, real-time thruster plume flashes, and auto slow-motion near TCA.
+An orbital mechanics simulation and reinforcement learning framework for autonomous satellite collision avoidance in Low Earth Orbit (LEO). Using noisy sensor measurements, an Extended Kalman Filter (EKF), and B-plane collision probability ($P_c$) estimates, a spacecraft plans fuel-efficient evasive burns around incoming space debris, accompanied by an interactive 3D WebGL visualizer.
 
 ---
 
-## 📊 1,200-Episode Monte Carlo Benchmark
+## Key Capabilities
 
-Evaluated across 1,200 randomized tactical encounter episodes ($v_{\text{rel}} \in [0.2, 2.0]\text{ km/s}$, $t_{\text{warn}} \in [180, 600]\text{ s}$) under identical seeded conditions:
-
-| Policy / Algorithm | Collision Rate (95% CI) | Success Rate ($d > 50\text{m}$) | Mean Miss Dist. (Median) | Mean $\Delta v$ (P95) | Mean $P_c$ at TCA | Fuel Left (%) | Step Latency |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Passive (No-Op)** | **0.00%** $[0.0, 2.5\%]$ | 66.67% $[58.8, 73.7\%]$ | $1397.2\text{ m}$ ($282.7\text{ m}$) | $0.000\text{ m/s}$ ($0.000$) | $9.64 \times 10^{-2}$ | 100.0% | $12.5\text{ ms}$ |
-| **Optimal B-Plane** | **0.00%** $[0.0, 2.5\%]$ | 92.67% $[87.3, 95.9\%]$ | $1520.2\text{ m}$ ($511.0\text{ m}$) | **$0.839\text{ m/s}$** ($2.034$) | $9.52 \times 10^{-6}$ | **99.81%** | **$8.8\text{ ms}$** |
-| **Threshold-$P_c$** | **0.00%** $[0.0, 2.5\%]$ | 91.33% $[85.7, 94.9\%]$ | $1525.2\text{ m}$ ($543.8\text{ m}$) | **$0.770\text{ m/s}$** ($2.045$) | $2.60 \times 10^{-4}$ | **99.82%** | **$6.7\text{ ms}$** |
-| **CW-MPC** | **0.00%** $[0.0, 2.5\%]$ | 66.67% $[58.8, 73.7\%]$ | $1398.7\text{ m}$ ($282.7\text{ m}$) | $0.974\text{ m/s}$ ($4.068$) | $2.67 \times 10^{-2}$ | 99.77% | $9.7\text{ ms}$ |
-| **PPO (Full Cov)** | **0.00%** $[0.0, 2.5\%]$ | **100.0%** $[97.5, 100\%]$ | $6833.4\text{ m}$ ($5998.7\text{ m}$) | $40.235\text{ m/s}$ ($66.714$) | **$7.84 \times 10^{-7}$** | 90.77% | $11.8\text{ ms}$ |
-| **SAC (Off-Policy)** | **0.00%** $[0.0, 2.5\%]$ | **100.0%** $[97.5, 100\%]$ | $19774.3\text{ m}$ ($15739\text{ m}$) | $156.106\text{ m/s}$ ($223.57$) | **$3.57 \times 10^{-8}$** | 65.20% | $12.5\text{ ms}$ |
-| **PPO (No Cov)** | **0.00%** $[0.0, 2.5\%]$ | **100.0%** $[97.5, 100\%]$ | $5531.7\text{ m}$ ($3598.4\text{ m}$) | $29.269\text{ m/s}$ ($62.173$) | $1.71 \times 10^{-6}$ | 93.28% | $10.4\text{ ms}$ |
-| **PPO (Discrete)** | **0.00%** $[0.0, 2.5\%]$ | 98.67% $[95.3, 99.6\%]$ | $20460.9\text{ m}$ ($17301\text{ m}$) | $161.471\text{ m/s}$ ($227.28$) | $2.28 \times 10^{-6}$ | 64.05% | $10.7\text{ ms}$ |
+- **High-Fidelity Orbital Dynamics (`physics/`):** Coupled 13-state nonlinear equations of motion integrated with adaptive 8th-order Runge-Kutta (`DOP853`), including $J_2$ Earth oblateness, exponential atmospheric drag with planetary rotation, and Tsiolkovsky propellant mass depletion.
+- **Partial Observability & Risk Estimation (`sensing/`):** Agents never access ground truth. Onboard state estimates come from noisy range/bearing sensors, a relative-motion Extended Kalman Filter (EKF) and Unscented Kalman Filter (UKF), Clohessy-Wiltshire state transition covariance propagation to Time of Closest Approach (TCA), and closed-form 2D B-plane collision probability ($P_c$).
+- **RL & Classical Guidance Suite (`agents/`):** Supports continuous and discrete Proximal Policy Optimization (PPO), Soft Actor-Critic (SAC), an operational flight-style SVD bang-coast policy (`AnalyticalOptimalCAMPolicy`), Optimal B-Plane Deflection, Threshold-$P_c$, Receding-Horizon CW-MPC, and Passive (No-Op) baselines.
+- **Real-Time 3D WebGL Cockpit (`viz/`):** FastAPI + Three.js visualizer featuring 1:1 LEO spacecraft (`4 m × 19 m`) and debris scaling, floating-origin Hermite trajectory rendering (zero close-up jitter), zoom-adaptive trajectory tubes, closest-approach freeze-frames for both nominal and maneuvered paths, 3-sigma covariance ellipsoids, a 2D B-plane inset, and dual approach sky-dome radars.
 
 ---
 
-## 🔬 Core Scientific Findings & Ablations
+## Quickstart
 
-1. **Value of Covariance in Observation:**
-   - Under critical short-warning horizons ($t_{\text{warn}} < 300\text{ s}$), providing the covariance ellipse parameters reduces collision probability from $6.57 \times 10^{-6}$ down to $2.49 \times 10^{-6}$ (a **$2.64\times$ safety improvement**).
-   - Knowing the ellipse orientation angle $\psi_B$ enables the policy to direct burns perpendicular to the error semi-major axis (the direction of highest tracking uncertainty).
-2. **Action Parameterization:**
-   - Discrete action pulsing ($\pm 2\text{ m/s}$ coordinate burns) expends **$4\times$ more propellant** ($161.5\text{ m/s}$ vs $40.2\text{ m/s}$) due to limit-cycle chattering and quantization overshoot. Continuous action parameterization is essential for fuel-conserving satellite guidance.
-3. **The Pareto Frontier:**
-   - **Fuel-Optimal Single Burn:** Optimal B-Plane deflection reduces collision probability by $>300\times$ ($P_c \sim 10^{-5}$) using only **$0.84\text{ m/s}$** of $\Delta v$.
-   - **Autonomous Multi-Kilometer Buffer:** PPO continuous RL proactively steers the spacecraft to a **$6.8\text{ km}$** miss distance ($P_c < 10^{-6}$) with $100\%$ success while retaining $>90\%$ propellant.
+### 1. Installation
 
----
+Install core dependencies from [pyproject.toml](pyproject.toml) (Python 3.10+):
 
-## 🚀 Quickstart & Reproduction
+```bash
+pip install -e .
+```
 
-### 1. Run Unit Tests (48/48 Passing)
+For training scripts and the 3D WebGL server, also install YAML and ASGI server packages if not already present:
+
+```bash
+pip install pyyaml fastapi uvicorn
+```
+
+### 2. Run the Test Suite
+
 ```bash
 pytest -v
 ```
 
-### 2. Launch the Interactive 3D Visualization
+### 3. Launch the 3D Visualizer
+
 ```bash
 python viz/server.py
 ```
-Open your browser at `http://localhost:8080`.
-- **Spacecraft View:** Watch the satellite orbit Earth and observe the thruster plume during firings.
-- **Uncertainty Display:** 3-sigma position covariance ellipsoid around the estimated asteroid.
-- **B-Plane Inset:** Real-time miss vector, 3-sigma error ellipse, and hard-body collision disk.
-- **Radar Cockpit:** Azimuth/elevation polar sky-dome and digital TCA countdown.
-- **Policy Switching:** Live toggle between PPO, SAC, Optimal B-Plane, Threshold-$P_c$, CW-MPC, and Passive.
 
-### 3. Run Policy Evaluation
+Open `http://127.0.0.1:8080` in your browser to compare policies on identical seeded conjunctions, switch camera modes (`Chase`, `Encounter`, `Free Orbit`, `B-Plane`), inspect burn vectors, toggle the separation distance box (`DIST BOX`), and watch automated closest-approach dwell markers for both the unmaneuvered collision course and the evasive orbit.
+
+### 4. Train & Evaluate Policies
+
 ```bash
+# Train continuous PPO with curriculum learning
+python agents/train_ppo.py --config configs/training/ppo_config.yaml
+
+# Train continuous SAC
+python agents/train_sac.py --config configs/training/sac_config.yaml --timesteps 40000
+
+# Run Monte Carlo comparison benchmark (RL + classical baselines)
 python agents/evaluate.py --episodes 150 --seed 1000 --output configs/evaluation_results.json
+
+# Benchmark classical guidance baselines only
+python agents/evaluate_baselines.py
 ```
 
 ---
 
-## 📁 Repository Structure
+## Guidance Policies
 
-```
+| Policy | Key (`viz/server.py`) | Description |
+| :--- | :--- | :--- |
+| **RL: PPO Agent** | `ppo` | Continuous PPO trained with curriculum learning and Bounded Terminal Pareto reward. |
+| **RL: SAC Agent** | `sac` | Continuous off-policy SAC baseline. |
+| **Analytical CAM (Flight System)** | `analytical_optimal` | Operational SVD minimum-fuel bang-coast guidance using CW B-plane sensitivity; fires once early and coasts past TCA. |
+| **Optimal B-Plane** | `optimal_bplane` | Classical analytical minimum-norm $\Delta v$ deflection along the B-plane miss direction. |
+| **Threshold-$P_c$** | `threshold_pc` | Fires only when predicted $P_c$ exceeds $10^{-4}$. |
+| **CW-MPC** | `cw_mpc` | Receding-horizon Clohessy-Wiltshire model predictive controller. |
+| **Passive (No-Op)** | `passive` | Zero-thrust baseline showing the unmaneuvered collision trajectory. |
+
+---
+
+## Benchmark Summary
+
+Results recorded in [configs/evaluation_results.json](configs/evaluation_results.json) across 1,200 total seeded tactical encounter episodes (150 episodes per policy):
+
+| Policy / Algorithm | Collision Rate (95% CI) | Success Rate ($d > 50\text{ m}$) | Mean Miss Dist. (Median) | Mean $\Delta v$ (P95) | Mean $P_c$ at TCA | Fuel Left (%) | Mean Step Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Passive (No-Op)** | 0.00% `[0.0, 2.5%]` | 66.67% `[58.8, 73.7%]` | 1397.2 m (282.7 m) | 0.000 m/s (0.000) | $9.64 \times 10^{-2}$ | 100.0% | 12.5 ms |
+| **Optimal B-Plane** | 0.00% `[0.0, 2.5%]` | 92.67% `[87.3, 95.9%]` | 1520.2 m (511.0 m) | 0.839 m/s (2.034) | $9.52 \times 10^{-6}$ | 99.81% | 8.8 ms |
+| **Threshold-$P_c$** | 0.00% `[0.0, 2.5%]` | 91.33% `[85.7, 94.9%]` | 1525.2 m (543.8 m) | 0.770 m/s (2.045) | $2.60 \times 10^{-4}$ | 99.82% | 6.7 ms |
+| **CW-MPC** | 0.00% `[0.0, 2.5%]` | 66.67% `[58.8, 73.7%]` | 1398.7 m (282.7 m) | 0.974 m/s (4.068) | $2.67 \times 10^{-2}$ | 99.77% | 9.7 ms |
+| **PPO (Full Cov)** | 0.00% `[0.0, 2.5%]` | **100.0%** `[97.5, 100%]` | 6833.4 m (5998.7 m) | 40.235 m/s (66.714) | $7.84 \times 10^{-7}$ | 90.77% | 11.8 ms |
+| **SAC (Off-Policy)** | 0.00% `[0.0, 2.5%]` | **100.0%** `[97.5, 100%]` | 19774.3 m (15739.3 m) | 156.106 m/s (223.57) | $3.57 \times 10^{-8}$ | 65.20% | 12.5 ms |
+| **PPO (No Cov Ablation)** | 0.00% `[0.0, 2.5%]` | **100.0%** `[97.5, 100%]` | 5531.7 m (3598.4 m) | 29.269 m/s (62.173) | $1.71 \times 10^{-6}$ | 93.28% | 10.4 ms |
+| **PPO (Discrete Ablation)** | 0.00% `[0.0, 2.5%]` | 98.67% `[95.3, 99.6%]` | 20460.9 m (17301.0 m) | 161.471 m/s (227.28) | $2.28 \times 10^{-6}$ | 64.05% | 10.7 ms |
+
+*Under short-warning encounters ($t_{\text{warn}} < 300\text{ s}$), including covariance geometry in observations lowers mean $P_c$ from $6.57 \times 10^{-6}$ (`PPO No Cov`) to $2.49 \times 10^{-6}$ (`PPO Full Cov`), while continuous thrust avoids the ~4× $\Delta v$ chattering penalty of discrete pulsing.*
+
+---
+
+## Repository Structure
+
+```text
 .
-├── physics/                 # Core dynamics, integrators, frames & perturbations
-│   ├── constants.py         # Standard SI constants (mu_earth, J2, R_earth)
-│   ├── frames.py            # ECI, LVLH, and B-plane DCM transformations
-│   ├── gravity.py           # Two-body & J2 geopotential with exact energy conservation
+├── physics/                 # Coupled dynamics, integrators, reference frames & perturbations
+│   ├── constants.py         # SI physical constants (mu_earth, J2, R_earth)
+│   ├── frames.py            # ECI, LVLH, and B-plane basis transformations
+│   ├── gravity.py           # Two-body & J2 geopotential acceleration
 │   ├── perturbations.py     # Exponential atmospheric drag & solar radiation pressure
-│   ├── thruster.py          # Monopropellant thruster & Tsiolkovsky mass depletion
-│   ├── relative_motion.py   # Clohessy-Wiltshire & Yamanaka-Ankersen propagators
-│   ├── integrators.py       # DOP853 adaptive & Yoshida 4th-order symplectic
-│   └── system_propagator.py # Coupled 13-state truth simulation & TCA root-finder
-├── sensing/                 # Partially observable sensing & estimation
-│   ├── sensors.py           # Radar/optical sensor models with noise, FOV & latency
-│   ├── ekf.py               # Relative state Extended Kalman Filter with feedforward
-│   ├── ukf.py               # Unscented Kalman Filter with scaled Merwe parameters
-│   ├── covariance.py        # STM covariance propagation to TCA & B-plane projection
-│   └── collision_prob.py   # Foster/Chan 2D collision probability with analytical erf
-├── envs/                    # Gymnasium POMDP environment
-│   ├── asteroid_dodger_env.py # Gymnasium environment with Box(3) & Discrete(7)
-│   ├── scenario_generator.py  # Domain-randomized tactical & strategic encounters
-│   ├── observations.py      # Normalized R^20 observation builder with continuous psi_B
-│   └── rewards.py           # Potential-based reward shaping (gamma*Phi' - Phi)
-├── agents/                  # Training, baselines & evaluation
-│   ├── baselines.py         # Passive, Optimal B-Plane, Threshold-Pc, and CW-MPC
-│   ├── curriculum.py        # Dynamic 3-stage curriculum learning callback
-│   ├── train_ppo.py         # Continuous PPO training pipeline
-│   ├── train_sac.py         # Continuous off-policy SAC training pipeline
-│   ├── train_ablations.py   # Automated ablation model training harness
-│   ├── evaluate.py          # 1,200-episode Monte Carlo benchmark runner
-│   └── models/              # Saved model checkpoints (.zip)
-├── viz/                     # Real-time 3D WebGL visualizer
-│   ├── server.py            # FastAPI streaming server & REST API
-│   ├── telemetry_logger.py  # Full state & covariance frame serializer
-│   ├── static/              # Three.js 3D cockpit, B-plane canvas, and HUD
-│   │   ├── index.html       # Visualizer cockpit layout
-│   │   ├── app.js           # Three.js rendering engine & telemetry loop
-│   │   └── style.css        # Glassmorphic aerospace telemetry styling
-│   └── data/                # Pre-computed replay datasets
-├── configs/                 # Configuration files & benchmark JSONs
-│   ├── default_sim.yaml     # Spacecraft and environment parameters
-│   ├── evaluation_results.json # 1,200-episode benchmark raw results
-│   └── training/            # PPO and SAC training hyperparameters
-├── tests/                   # 48 analytical & empirical unit tests
-└── docs/                    # Complete scientific reports & derivations
-    └── scientific_report.md # Comprehensive mathematical & astrodynamics report
+│   ├── thruster.py          # Propulsion model & Tsiolkovsky mass depletion
+│   ├── relative_motion.py   # Clohessy-Wiltshire & Yamanaka-Ankersen state transition matrices
+│   ├── integrators.py       # Adaptive DOP853 & 4th-order symplectic Yoshida integrators
+│   └── system_propagator.py # Coupled 13-state truth propagation & TCA projection
+├── sensing/                 # Partial observability, filtering & collision probability
+│   ├── sensors.py           # Radar/optical observation noise, FOV, and latency models
+│   ├── ekf.py               # Relative-motion Extended Kalman Filter
+│   ├── ukf.py               # Unscented Kalman Filter
+│   ├── covariance.py        # STM covariance propagation to TCA & B-plane geometry
+│   └── collision_prob.py    # 2D B-plane collision probability (Foster/Chan erf)
+├── envs/                    # Gymnasium POMDP simulation environment
+│   ├── asteroid_dodger_env.py
+│   ├── observations.py
+│   ├── rewards.py
+│   └── scenario_generator.py
+├── agents/                  # RL training, analytical baselines & evaluation
+│   ├── baselines.py         # AnalyticalOptimalCAMPolicy, OptimalBPlane, ThresholdPc, CW-MPC, Passive
+│   ├── curriculum.py        # 3-stage curriculum callback
+│   ├── train_ppo.py
+│   ├── train_sac.py
+│   ├── train_ablations.py
+│   ├── evaluate.py
+│   ├── evaluate_baselines.py
+│   └── models/              # Saved SB3 checkpoints (.zip) & comparison JSONs
+├── viz/                     # FastAPI streaming server & Three.js WebGL cockpit
+│   ├── server.py
+│   ├── telemetry_logger.py
+│   ├── static/              # index.html, app.js, style.css
+│   └── data/                # Episode telemetry JSON replay payloads
+├── configs/                 # Simulation configs, training hyperparameters & benchmark outputs
+├── tests/                   # 58 unit & integration tests
+└── docs/                    # Detailed technical derivations (scientific_report.md)
 ```
 
 ---
 
-## 📜 Scientific Compliance & Accuracy Boundaries
+## Modeling Assumptions & Further Reading
 
-1. **Units:** Strict SI throughout ($\text{m}, \text{s}, \text{kg}, \text{rad}$).
-2. **Short-Encounter Assumption:** The Foster/Chan 2D B-plane formulation assumes rectilinear relative velocity during the conjunction ($\Delta t_{\text{enc}} < 0.04\text{ s}$). Valid for all relative speeds $v_{\text{rel}} > 0.1\text{ m/s}$.
-3. **Linearized Relative Motion in Estimation:** EKF time-updates and covariance propagation utilize the Clohessy-Wiltshire state transition matrix $\boldsymbol{\Phi}(t)$. Valid for near-circular orbits ($e < 0.001$) and relative distances under $50\text{ km}$ ($< 0.1\%$ error).
-4. **Reward Invariance:** Step rewards utilize potential-based reward shaping $F(s, a, s') = \gamma \Phi(s') - \Phi(s)$, mathematically guaranteeing optimal policy invariance (Ng, Harada, Russell 1999).
+- **Strict SI Units:** Distances in $\text{m}$, velocities in $\text{m/s}$, time in $\text{s}$, mass in $\text{kg}$, angles in $\text{rad}$.
+- **Encounter Plane Approximation:** 2D B-plane $P_c$ assumes rectilinear relative motion across the short conjunction window.
+- **Linearized Estimation:** EKF and covariance propagation use the Clohessy-Wiltshire STM for near-circular LEO encounters.
+- **Full Technical Report:** See [docs/scientific_report.md](docs/scientific_report.md) for mathematical derivations and verification details.
